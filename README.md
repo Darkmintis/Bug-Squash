@@ -2,7 +2,7 @@
 
 A small endless arcade game for the browser: squash the bugs before they crash your server. The game logic is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly; a thin JavaScript page only draws it.
 
-**Status:** the core loop is playable. One kind of bug, no sound yet.
+**Status:** the core loop is playable, with sound. One kind of bug so far.
 
 ## How to play
 
@@ -12,6 +12,8 @@ A small endless arcade game for the browser: squash the bugs before they crash y
 - Quick squashes in a row build a combo worth more points. A miss or a bite ends it.
 
 Bugs spawn faster and walk quicker the longer you last.
+
+Turn sound on or off from the start and game over screens, or with the **M** key.
 
 ## Versions
 

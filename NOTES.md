@@ -69,15 +69,9 @@ A film is Blood code compiled to a native program. To write one you need a **che
 
 **GPU:** not strictly required. 3D tracing falls back to the CPU, and Linux is tested with software Vulkan. A GPU makes it faster.
 
-**FFmpeg:** 8.0 or newer with `zscale`.
+**FFmpeg:** 8.1 or newer with `zscale`.
 
-| Route | Needs | Notes |
-|---|---|---|
-| Windows native | LLVM 19+, Visual Studio C++ Build Tools, Windows SDK | Experimental in Bloodshot. Uses the real GPU. Its setup script downloads Blood, FFmpeg, wgpu-native and zlib with SHA-256 checks. |
-| Ubuntu 24.04 | Clang with `#embed` (19+), `glslc`, Vulkan driver, wgpu-native 29.0.1.1, FFmpeg 8 headers, many dev libraries | **Blocked:** apt offers FFmpeg 6.1. |
-| Arch container | Same list as Linux | Arch is the Linux distro Bloodshot is tested on. In a container, expect CPU rendering. |
-
-Recommendation: Windows native.
+Ubuntu 24.04 only packages FFmpeg 6.1, but Bloodshot builds its own Linux release on Ubuntu 24.04 by downloading FFmpeg 8.1 and wgpu-native first (`.github/workflows/release.yml` at v0.1.1). We follow that recipe in a container. Windows is the other option; it is experimental in Bloodshot and needs LLVM and the Windows SDK.
 
 For the trailer's "real gameplay", screen-record the browser game and cut it with `bloodshot project`. Redrawing the game in Bloodshot would not be what players see.
 
@@ -91,7 +85,7 @@ For the trailer's "real gameplay", screen-record the browser game and cut it wit
 | Wasm stack size in 0.0.23 is unconfirmed, and the flag to change it arrived in 0.0.27 | Keep large arrays off the stack |
 | The build uses wasm SIMD, which very old browsers lack | `BLOOD_CPU=-mno-simd128` if a test phone fails |
 | Building from WSL on a Windows drive may be slow | Move the checkout into WSL if it hurts |
-| Bloodshot does not run on Ubuntu 24.04 as it ships | See the routes above |
+| Ubuntu's own FFmpeg is too old for Bloodshot | Download the pinned FFmpeg 8.1 build, as above |
 
 ## Prototype results (200 dots)
 
