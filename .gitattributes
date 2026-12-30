@@ -1,2 +1,4 @@
 *.sh text eol=lf
 *.wasm binary
+*.blood text eol=lf
+*.mp4 binary

@@ -1,0 +1,162 @@
+/// Bug Squash trailer: a title card, real gameplay, the fall, and where to play.
+/// The gameplay and the soundtrack come from video/capture.mjs.
+namespace bloodshot.bugsquash_trailer
+
+const W: f32 = 960.0
+const H: f32 = 540.0
+// Seconds of each part. Keep in step with video/capture.mjs.
+const TITLE: f32 = 2.6
+const PLAY: f32 = 10.0
+const FALL: f32 = 3.2
+const END: f32 = 3.6
+const LINK: str = "darkmintis.github.io/Bug-Squash"
+const GAMEPLAY: str = "/game/video/out/gameplay.mp4"
+const SOUNDTRACK: str = "/game/video/out/trailer.wav"
+
+@derive(Copy)
+pub struct Trailer {
+    pub plate: bloodshot.VideoPlate
+}
+
+/// 0 to 1 while `t` goes from `start` to `start + dur`.
+fn step(t: f32, start: f32, dur: f32) -> f32 {
+    ui.clamp01((t - start) / dur)
+}
+
+/// Opens a layer that lands on `(x, y)` from large, starting at `at`.
+fn slam(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: f32, at: f32, x: f32, y: f32) {
+    let u = step(t, at, 0.22)
+    let scale = 1.0 + (1.0 - u) * (1.0 - u) * 0.9
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { sx: scale, sy: scale, anchor_x: x, anchor_y: y, opacity: step(t, at, 0.1) })
+}
+
+fn fade(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: f32, at: f32) {
+    let u = step(t, at, 0.25)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { ty: (1.0 - u) * 12.0, opacity: u })
+}
+
+/// Bugs walking in from around the frame toward its middle, but no nearer than `keep`.
+fn swarm(mut stage: bloodshot.Stage, t: f32, count: u32, keep: f32) {
+    for i in 0..count {
+        let k = i.to_f32()
+        let angle = k * 2.39996
+        let walked = 520.0 - t * (26.0 + bloodshot.bugsquash_art.noise(k, 1.0) * 22.0) - bloodshot.bugsquash_art.noise(k, 2.0) * 120.0
+        let far = std.f32.max(walked, keep)
+        let wiggle = std.f32.sin(t * 9.0 + k) * 0.2
+        let x = W * 0.5 + std.f32.cos(angle) * far
+        let y = H * 0.5 + std.f32.sin(angle) * far * 0.62
+        let pose = (t * 11.0 + k).to_u32() % 2
+        bloodshot.bugsquash_art.bug(mut stage, x, y, 16.0, angle + 3.1415927 + wiggle, pose)
+    }
+}
+
+fn title_card(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: f32) {
+    swarm(mut stage, t, 9, 0.0)
+    if t >= 1.3 {
+        bloodshot.bugsquash_art.splat(mut stage, 708.0, 388.0, 34.0, 4.0, step(t, 1.3, 0.09), 0.85)
+    }
+    slam(mut stage, v, t, 0.15, W * 0.5, 245.0)
+    bloodshot.bugsquash_art.label(mut v, mut stage, "title", "BUG SQUASH", W * 0.5, 196.0, 84.0, bloodshot.bugsquash_art.RED, true)
+    stage.layer_end(v)
+    fade(mut stage, v, t, 1.3)
+    bloodshot.bugsquash_art.label(mut v, mut stage, "sub", "Bugs are crawling into production.", W * 0.5, 318.0, 22.0, bloodshot.bugsquash_art.TEXT, false)
+    stage.layer_end(v)
+}
+
+/// One caption pill near the bottom, shown from `from` to `to`.
+fn caption(
+    mut v: ui.View<bloodshot.PreviewMsg>,
+    mut stage: bloodshot.Stage,
+    t: f32,
+    from: f32,
+    to: f32,
+    key: str,
+    text: str,
+) {
+    if t < from || t >= to { return }
+    let in_ = step(t, from, 0.2)
+    let a = std.f32.min(in_, 1.0 - step(t, to - 0.2, 0.2))
+    let w = bloodshot.bugsquash_art.text_width(text, 28.0) + 56.0
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { ty: (1.0 - in_) * 18.0, opacity: a })
+    bloodshot.bugsquash_art.block(mut v, "${key}_box", (W - w) * 0.5, 460.0, w, 54.0, 27.0, bloodshot.bugsquash_art.GREEN)
+    bloodshot.bugsquash_art.label(mut v, mut stage, key, text, W * 0.5, 470.0, 28.0, bloodshot.bugsquash_art.INK, true)
+    stage.layer_end(v)
+}
+
+fn gameplay(plate: bloodshot.VideoPlate, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: f32, t_ns: u64) {
+    // a quick settle from a slight zoom at the start of each beat
+    let settle = (1.0 - step(t, 0.0, 0.5)) + (1.0 - step(t, 3.6, 0.45)) * (if t >= 3.6 { 1.0 } else { 0.0 }) +
+        (1.0 - step(t, 6.8, 0.45)) * (if t >= 6.8 { 1.0 } else { 0.0 })
+    let zoom = 1.0 + 0.05 * settle * settle
+    stage.video(plate, t_ns, ui.Rect.new(W * (1.0 - zoom) * 0.5, H * (1.0 - zoom) * 0.5, W * zoom, H * zoom), 1.0)
+    caption(mut v, mut stage, t, 0.4, 3.0, "tap", "TAP TO SQUASH")
+    caption(mut v, mut stage, t, 3.6, 6.2, "swipe", "SWIPE TO SLASH")
+    caption(mut v, mut stage, t, 6.8, 8.8, "combo", "CHAIN COMBOS")
+    caption(mut v, mut stage, t, 9.2, 10.6, "guard", "GUARD THE SERVER")
+}
+
+fn end_card(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: f32) {
+    swarm(mut stage, t + 0.5, 8, 440.0)
+    if t >= 0.1 {
+        bloodshot.bugsquash_art.splat(mut stage, 156.0, 128.0, 26.0, 11.0, step(t, 0.1, 0.09), 0.85)
+        bloodshot.bugsquash_art.splat(mut stage, 812.0, 236.0, 20.0, 5.0, step(t, 0.1, 0.09), 0.85)
+    }
+    slam(mut stage, v, t, 0.1, W * 0.5, 168.0)
+    bloodshot.bugsquash_art.label(mut v, mut stage, "name", "BUG SQUASH", W * 0.5, 116.0, 84.0, bloodshot.bugsquash_art.RED, true)
+    stage.layer_end(v)
+    fade(mut stage, v, t, 0.45)
+    bloodshot.bugsquash_art.label(mut v, mut stage, "tag", "Keep the bugs out of production.", W * 0.5, 234.0, 22.0, bloodshot.bugsquash_art.TEXT, false)
+    stage.layer_end(v)
+    slam(mut stage, v, t, 1.2, W * 0.5, 328.0)
+    let w = bloodshot.bugsquash_art.text_width(LINK, 24.0) + 56.0
+    bloodshot.bugsquash_art.block(mut v, "linkbox", (W - w) * 0.5, 302.0, w, 52.0, 26.0, bloodshot.bugsquash_art.GREEN)
+    bloodshot.bugsquash_art.label(mut v, mut stage, "link", LINK, W * 0.5, 313.0, 24.0, bloodshot.bugsquash_art.INK, true)
+    stage.layer_end(v)
+    fade(mut stage, v, t, 1.7)
+    bloodshot.bugsquash_art.label(mut v, mut stage, "made", "Rules written in Blood  -  Film made with Bloodshot", W * 0.5, 440.0, 15.0, bloodshot.bugsquash_art.DIM, false)
+    stage.layer_end(v)
+}
+
+impl bloodshot.Painter for Trailer {
+    fn draw(r: Trailer, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = bloodshot.secs(sample.t_ns)
+        let root_st = v.style(ui.Style { bg: .Some(bloodshot.bugsquash_art.BG) })
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            if t < TITLE {
+                title_card(mut v, mut stage, t)
+            } else if t < TITLE + PLAY + FALL {
+                let from = bloodshot.sec(2.6)
+                let local: u64 = if sample.t_ns > from { sample.t_ns - from } else { 0 }
+                gameplay(r.plate, mut v, mut stage, t - TITLE, local)
+            } else {
+                end_card(mut v, mut stage, t - TITLE - PLAY - FALL)
+            }
+        }
+    }
+}
+
+fn scene(plate: bloodshot.VideoPlate) -> bloodshot.Scene<Trailer> {
+    let duration = bloodshot.sec(19.4)
+    bloodshot.Scene<Trailer> {
+        title: "Bug Squash trailer",
+        spec: bloodshot.CanvasSpec.hd1080p60(),
+        duration_ns: duration,
+        rig: Trailer { plate },
+        tl: bloodshot.CompiledTimeline.empty(duration),
+        audio: [bloodshot.AudioClip.single(SOUNDTRACK)],
+        auto_glide: true,
+        cuts: [bloodshot.sec(2.6), bloodshot.sec(15.8)],
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try {
+            let clip = bloodshot.VideoSource.open(GAMEPLAY)?
+            defer clip.close()
+            bloodshot.run_cli(scene(clip.plate()))
+        } catch {
+            e => { std.sys.Stdio.eprintln("Bug Squash trailer: ${e.detail}"); 1u8 }
+        }
+    }
+}

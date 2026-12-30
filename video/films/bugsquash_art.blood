@@ -1,0 +1,159 @@
+/// The Bug Squash look, shared by the two films: the game's colours, bug and splat.
+namespace bloodshot.bugsquash_art
+
+pub const BG: ui.Color = ui.Color.srgb(11u8, 15u8, 20u8, 1.0)
+pub const WINDOW: ui.Color = ui.Color.srgb(15u8, 22u8, 29u8, 1.0)
+pub const EDGE: ui.Color = ui.Color.srgb(44u8, 65u8, 82u8, 1.0)
+pub const TEXT: ui.Color = ui.Color.srgb(216u8, 245u8, 223u8, 1.0)
+pub const DIM: ui.Color = ui.Color.srgb(128u8, 158u8, 143u8, 1.0)
+pub const RED: ui.Color = ui.Color.srgb(255u8, 77u8, 94u8, 1.0)
+pub const GREEN: ui.Color = ui.Color.srgb(74u8, 222u8, 128u8, 1.0)
+pub const YELLOW: ui.Color = ui.Color.srgb(255u8, 209u8, 102u8, 1.0)
+pub const SPLAT: ui.Color = ui.Color.srgb(125u8, 255u8, 155u8, 1.0)
+pub const WHITE: ui.Color = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+pub const INK: ui.Color = ui.Color.srgb(6u8, 33u8, 15u8, 1.0)
+const HEAD: ui.Color = ui.Color.srgb(158u8, 42u8, 58u8, 1.0)
+const LEG: ui.Color = ui.Color.srgb(194u8, 58u8, 72u8, 1.0)
+const SHINE: ui.Color = ui.Color.srgb(255u8, 138u8, 148u8, 1.0)
+const PUPIL: ui.Color = ui.Color.srgb(18u8, 6u8, 10u8, 1.0)
+
+/// Advance of one character of the monospace face, in ems.
+pub const CHAR_EM: f32 = 0.602
+
+/// A steady pseudo-random number in [0, 1) for the pair `(a, b)`.
+pub fn noise(a: f32, b: f32) -> f32 {
+    let x = std.f32.sin(a * 12.9898 + b * 78.233) * 43758.547
+    x - std.f32.floor(x)
+}
+
+pub fn text_width(text: str, size: f32) -> f32 {
+    text.len.to_f32() * size * CHAR_EM
+}
+
+/// One line of monospace text centred on `cx`. Heavy text is drawn three times
+/// a fraction apart, which reads as bold.
+pub fn label(
+    mut v: ui.View<bloodshot.PreviewMsg>,
+    mut stage: bloodshot.Stage,
+    key: str,
+    text: str,
+    cx: f32,
+    y: f32,
+    size: f32,
+    ink: ui.Color,
+    heavy: bool,
+) {
+    let x = cx - text_width(text, size) * 0.5
+    let spec = bloodshot.TextSpec { x, y, size_pt: size, face: ui.FACE_MONO, ink }
+    bloodshot.draw_text_spec(mut v, mut stage, key, text, spec)
+    if heavy {
+        let step = size * 0.02
+        bloodshot.draw_text_spec(mut v, mut stage, "${key}_b", text, bloodshot.TextSpec { x: x + step, ..spec })
+        bloodshot.draw_text_spec(mut v, mut stage, "${key}_c", text, bloodshot.TextSpec { x: x + step * 0.5, y: y + step * 0.6, ..spec })
+    }
+}
+
+/// A rounded box with no border.
+pub fn block(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
+    let _ = bloodshot.draw_panel_spec(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { radius, fill })
+}
+
+/// A straight line `width` points thick.
+pub fn line(mut stage: bloodshot.Stage, ax: f32, ay: f32, bx: f32, by: f32, width: f32, ink: ui.Color, alpha: f32) {
+    let dx = bx - ax
+    let dy = by - ay
+    let length = std.f32.hypot(dx, dy)
+    if length <= 0.001 { return }
+    let nx = (0.0 - dy) / length * width * 0.5
+    let ny = dx / length * width * 0.5
+    let pts: [ui.canvas.Pt; 4] = [
+        ui.canvas.Pt.new(ax + nx, ay + ny),
+        ui.canvas.Pt.new(bx + nx, by + ny),
+        ui.canvas.Pt.new(bx - nx, by - ny),
+        ui.canvas.Pt.new(ax - nx, ay - ny),
+    ]
+    stage.fill_polygon(pts, ink, alpha)
+}
+
+/// An ellipse turned by `turn` radians, as a 14-sided polygon.
+pub fn oval(mut stage: bloodshot.Stage, cx: f32, cy: f32, rx: f32, ry: f32, turn: f32, ink: ui.Color, alpha: f32) {
+    let pts: [ui.canvas.Pt; 14] = [ui.canvas.Pt.new(0.0, 0.0); 14]
+    let c = std.f32.cos(turn)
+    let s = std.f32.sin(turn)
+    for i in 0..14 {
+        let a = i.to_f32() * 0.448799
+        let x = std.f32.cos(a) * rx
+        let y = std.f32.sin(a) * ry
+        pts[i] = ui.canvas.Pt.new(cx + x * c - y * s, cy + x * s + y * c)
+    }
+    stage.fill_polygon(pts, ink, alpha)
+}
+
+/// Where a bug sits, to turn its own coordinates (in body radii) into the canvas's.
+@derive(Copy)
+struct Pose {
+    x: f32
+    y: f32
+    r: f32
+    turn: f32
+}
+
+fn at_x(p: Pose, x: f32, y: f32) -> f32 {
+    p.x + (x * std.f32.cos(p.turn) - y * std.f32.sin(p.turn)) * p.r
+}
+
+fn at_y(p: Pose, x: f32, y: f32) -> f32 {
+    p.y + (x * std.f32.sin(p.turn) + y * std.f32.cos(p.turn)) * p.r
+}
+
+fn stroke(mut stage: bloodshot.Stage, p: Pose, ax: f32, ay: f32, bx: f32, by: f32, width: f32, ink: ui.Color) {
+    line(mut stage, at_x(p, ax, ay), at_y(p, ax, ay), at_x(p, bx, by), at_y(p, bx, by), p.r * width, ink, 1.0)
+}
+
+fn part(mut stage: bloodshot.Stage, p: Pose, x: f32, y: f32, rx: f32, ry: f32, ink: ui.Color) {
+    oval(mut stage, at_x(p, x, y), at_y(p, x, y), p.r * rx, p.r * ry, p.turn, ink, 1.0)
+}
+
+/// The game's bug, facing `turn`, `r` points to the body's radius. `pose` 0 or 1
+/// swaps which legs lead.
+pub fn bug(mut stage: bloodshot.Stage, cx: f32, cy: f32, r: f32, turn: f32, pose: u32) {
+    if r <= 0.5 { return }
+    let p = Pose { x: cx, y: cy, r, turn }
+    for pair in 0..6 {
+        let leg = pair % 3
+        let side: f32 = if pair < 3 { -1.0 } else { 1.0 }
+        let lead: u32 = if pair < 3 { 0 } else { 1 }
+        let swing: f32 = if (leg.to_u32() + lead + pose) % 2 == 1 { 0.22 } else { -0.22 }
+        let x = (leg.to_f32() - 1.0) * 0.5
+        let knee_x = x + swing * 0.5
+        let foot_x = x + swing + (leg.to_f32() - 1.0) * 0.3
+        stroke(mut stage, p, x, side * 0.45, knee_x, side * 1.1, 0.17, LEG)
+        stroke(mut stage, p, knee_x, side * 1.1, foot_x, side * 1.45, 0.17, LEG)
+    }
+    let tip: f32 = if pose == 1 { 0.75 } else { 0.6 }
+    for n in 0..2 {
+        let side: f32 = if n == 0 { -1.0 } else { 1.0 }
+        stroke(mut stage, p, 1.0, side * 0.2, 1.45, side * 0.34, 0.1, LEG)
+        stroke(mut stage, p, 1.45, side * 0.34, 1.7, side * tip, 0.1, LEG)
+    }
+    part(mut stage, p, 0.75, 0.0, 0.45, 0.45, HEAD)
+    part(mut stage, p, -0.2, 0.0, 0.95, 0.72, RED)
+    part(mut stage, p, -0.3, -0.22, 0.55, 0.22, SHINE)
+    stroke(mut stage, p, -1.15, 0.0, 0.6, 0.0, 0.1, HEAD)
+    for n in 0..2 {
+        let side: f32 = if n == 0 { -1.0 } else { 1.0 }
+        part(mut stage, p, 0.95, side * 0.2, 0.14, 0.14, WHITE)
+        part(mut stage, p, 1.0, side * 0.2, 0.07, 0.07, PUPIL)
+    }
+}
+
+/// The mark a squashed bug leaves. `spread` 0 to 1 throws the drops outward.
+pub fn splat(mut stage: bloodshot.Stage, cx: f32, cy: f32, r: f32, seed: f32, spread: f32, alpha: f32) {
+    oval(mut stage, cx, cy, r * 0.8, r * 0.8, 0.0, SPLAT, alpha)
+    for i in 0..9 {
+        let a = noise(seed, i.to_f32()) * 6.2831853
+        let reach = r * (0.6 + noise(seed + 3.0, i.to_f32()) * 1.3) * spread
+        let size = r * (0.12 + noise(seed + 7.0, i.to_f32()) * 0.33)
+        oval(mut stage, cx + std.f32.cos(a) * reach, cy + std.f32.sin(a) * reach, size, size, 0.0, SPLAT, alpha)
+    }
+}

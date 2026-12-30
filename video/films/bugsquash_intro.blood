@@ -1,0 +1,213 @@
+/// Bug Squash intro: bugs crawl out of the game's own code and the screen cracks.
+/// Silent, square, and it ends on the page's background so it can fade into the game.
+namespace bloodshot.bugsquash_intro
+
+const SIZE: f32 = 540.0
+const BUGS: u32 = 24
+const IMPACT: f32 = 3.6
+const CODE_X: f32 = 72.0
+const CODE_Y: f32 = 122.0
+const LINE: f32 = 21.0
+const FONT: f32 = 15.0
+
+@derive(Copy)
+pub struct Intro {}
+
+fn step(t: f32, start: f32, dur: f32) -> f32 {
+    ui.clamp01((t - start) / dur)
+}
+
+/// One coloured run of code, on `row`, starting at character `col`. Rows type in.
+fn code(
+    mut v: ui.View<bloodshot.PreviewMsg>,
+    mut stage: bloodshot.Stage,
+    t: f32,
+    key: str,
+    row: u32,
+    col: u32,
+    text: str,
+    ink: ui.Color,
+) {
+    if t < 0.15 + row.to_f32() * 0.055 { return }
+    let x = CODE_X + col.to_f32() * FONT * bloodshot.bugsquash_art.CHAR_EM
+    let spec = bloodshot.TextSpec { x, y: CODE_Y + row.to_f32() * LINE, size_pt: FONT, face: ui.FACE_MONO, ink }
+    bloodshot.draw_text_spec(mut v, mut stage, key, text, spec)
+}
+
+/// The editor showing real lines of game/sim.blood.
+fn editor(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: f32) {
+    bloodshot.bugsquash_art.block(mut v, "edge", 39.0, 63.0, 462.0, 414.0, 15.0, bloodshot.bugsquash_art.EDGE)
+    bloodshot.bugsquash_art.block(mut v, "window", 40.0, 64.0, 460.0, 412.0, 14.0, bloodshot.bugsquash_art.WINDOW)
+    bloodshot.bugsquash_art.block(mut v, "close", 58.0, 80.0, 11.0, 11.0, 5.5, bloodshot.bugsquash_art.RED)
+    bloodshot.bugsquash_art.block(mut v, "min", 76.0, 80.0, 11.0, 11.0, 5.5, bloodshot.bugsquash_art.YELLOW)
+    bloodshot.bugsquash_art.block(mut v, "max", 94.0, 80.0, 11.0, 11.0, 5.5, bloodshot.bugsquash_art.GREEN)
+    bloodshot.bugsquash_art.label(mut v, mut stage, "tab", "game/sim.blood", 270.0, 77.0, 13.0, bloodshot.bugsquash_art.DIM, false)
+
+    let red = bloodshot.bugsquash_art.RED
+    let ink = bloodshot.bugsquash_art.TEXT
+    let green = bloodshot.bugsquash_art.GREEN
+    let gold = bloodshot.bugsquash_art.YELLOW
+    code(mut v, mut stage, t, "a0", 0, 0, "pub fn", red)
+    code(mut v, mut stage, t, "b0", 0, 7, "step", green)
+    code(mut v, mut stage, t, "c0", 0, 11, "(mut w: World) {", ink)
+    code(mut v, mut stage, t, "a1", 1, 4, "if", red)
+    code(mut v, mut stage, t, "b1", 1, 7, "is_over(w) { return }", ink)
+    code(mut v, mut stage, t, "a2", 2, 4, "w.ticks +=", ink)
+    code(mut v, mut stage, t, "b2", 2, 15, "1", gold)
+    code(mut v, mut stage, t, "a3", 3, 4, "if", red)
+    code(mut v, mut stage, t, "b3", 3, 7, "w.wait > 0 { w.wait -= 1 }", ink)
+    code(mut v, mut stage, t, "a4", 4, 4, "if", red)
+    code(mut v, mut stage, t, "b4", 4, 7, "w.wait == 0 {", ink)
+    code(mut v, mut stage, t, "a5", 5, 8, "spawn", green)
+    code(mut v, mut stage, t, "b5", 5, 13, "(mut w)", ink)
+    code(mut v, mut stage, t, "a6", 6, 8, "w.wait = spawn_gap(w.ticks)", ink)
+    code(mut v, mut stage, t, "a7", 7, 4, "}", ink)
+    code(mut v, mut stage, t, "a8", 8, 4, "crawl", green)
+    code(mut v, mut stage, t, "b8", 8, 9, "(mut w)", ink)
+    code(mut v, mut stage, t, "a9", 9, 0, "}", ink)
+    code(mut v, mut stage, t, "a11", 11, 0, "fn", red)
+    code(mut v, mut stage, t, "b11", 11, 3, "bite", green)
+    code(mut v, mut stage, t, "c11", 11, 7, "(mut w: World) {", ink)
+    code(mut v, mut stage, t, "a12", 12, 4, "if", red)
+    code(mut v, mut stage, t, "b12", 12, 7, "w.health == 0 { return }", ink)
+    code(mut v, mut stage, t, "a13", 13, 4, "w.health -=", ink)
+    code(mut v, mut stage, t, "b13", 13, 16, "1", gold)
+    code(mut v, mut stage, t, "a14", 14, 4, "w.combo =", ink)
+    code(mut v, mut stage, t, "b14", 14, 14, "0", gold)
+    code(mut v, mut stage, t, "a15", 15, 0, "}", ink)
+}
+
+/// Bugs pop out of the code, faster and faster, and scatter.
+fn infestation(mut stage: bloodshot.Stage, t: f32) {
+    for i in 0..BUGS {
+        let k = i.to_f32()
+        let born = 0.9 + 2.5 * std.f32.sqrt(k / BUGS.to_f32())
+        if t < born { continue }
+        let age = t - born
+        let angle = k * 2.39996
+        let reach = 90.0 + bloodshot.bugsquash_art.noise(k, 5.0) * 150.0
+        let far = reach * age / (age + 0.7) + age * 9.0
+        let sway = std.f32.sin(age * 9.0 + k) * 4.0
+        // the first ones come out of the call to spawn()
+        let ox: f32 = if i < 4 { CODE_X + 110.0 } else { 100.0 + bloodshot.bugsquash_art.noise(k, 3.0) * 300.0 }
+        let oy: f32 = if i < 4 { CODE_Y + 5.0 * LINE + 10.0 } else { 135.0 + bloodshot.bugsquash_art.noise(k, 4.0) * 310.0 }
+        let x = ox + std.f32.cos(angle) * far - std.f32.sin(angle) * sway
+        let y = oy + std.f32.sin(angle) * far + std.f32.cos(angle) * sway
+        let grow = step(age, 0.0, 0.22)
+        let size = 18.0 * grow * (1.35 - 0.35 * grow)
+        let pose = (age * 12.0 + k).to_u32() % 2
+        bloodshot.bugsquash_art.bug(mut stage, x, y, size, angle + std.f32.cos(age * 9.0 + k) * 0.3, pose)
+    }
+}
+
+/// Cracked glass: jagged rays from the point of impact, joined by two rings.
+fn cracks(mut stage: bloodshot.Stage, t: f32) {
+    let grown = step(t, IMPACT, 0.14)
+    let glass = bloodshot.bugsquash_art.WHITE
+    let prior: [f32; 4] = [0.0; 4] // ring points of the ray before
+    for ray in 0..12 {
+        let k = (ray % 11).to_f32()
+        let angle = k * 0.5712 + bloodshot.bugsquash_art.noise(k, 9.0) * 0.35
+        let x: f32 = 248.0
+        let y: f32 = 262.0
+        for seg in 0..5 {
+            let j = seg.to_f32()
+            let bend = angle + (bloodshot.bugsquash_art.noise(k, j) - 0.5) * 0.7
+            let length = 26.0 + bloodshot.bugsquash_art.noise(j, k) * 58.0
+            let nx = x + std.f32.cos(bend) * length
+            let ny = y + std.f32.sin(bend) * length
+            if ray < 11 && j < grown * 5.0 {
+                bloodshot.bugsquash_art.line(mut stage, x, y, nx, ny, 3.2 - j * 0.5, glass, 0.85 - j * 0.1)
+            }
+            x = nx
+            y = ny
+            if seg == 0 || seg == 2 {
+                let slot: u64 = if seg == 0 { 0 } else { 2 }
+                if ray > 0 && j < grown * 5.0 {
+                    bloodshot.bugsquash_art.line(mut stage, prior[slot], prior[slot + 1], x, y, 1.4, glass, 0.55)
+                }
+                prior[slot] = x
+                prior[slot + 1] = y
+            }
+        }
+    }
+}
+
+impl bloodshot.Painter for Intro {
+    fn draw(r: Intro, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = bloodshot.secs(sample.t_ns)
+        // the jolt after the impact
+        let jolt: f32 = if t >= IMPACT { 13.0 * (1.0 - step(t, IMPACT, 0.5)) } else { 0.0 }
+        let tx = std.f32.sin(t * 97.0) * jolt
+        let ty = std.f32.cos(t * 131.0) * jolt
+        let root_st = v.style(ui.Style { bg: .Some(bloodshot.bugsquash_art.BG) })
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            stage.layer_begin(v, bloodshot.gpu.LayerTransform { tx, ty, opacity: step(t, 0.0, 0.25) })
+            editor(mut v, mut stage, t)
+            stage.layer_end(v)
+
+            stage.layer_begin(v, bloodshot.gpu.LayerTransform { tx, ty })
+            infestation(mut stage, t)
+            stage.layer_end(v)
+
+            if t >= IMPACT {
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform { tx, ty })
+                cracks(mut stage, t)
+                stage.layer_end(v)
+            }
+
+            if t >= 4.2 {
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: 0.8 * step(t, 4.2, 0.3) })
+                bloodshot.bugsquash_art.block(mut v, "shade", 0.0, 0.0, SIZE, SIZE, 0.0, bloodshot.bugsquash_art.BG)
+                stage.layer_end(v)
+
+                let u = step(t, 4.3, 0.22)
+                let scale = 1.0 + (1.0 - u) * (1.0 - u) * 0.9
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform { sx: scale, sy: scale, anchor_x: 270.0, anchor_y: 250.0, opacity: step(t, 4.3, 0.1) })
+                bloodshot.bugsquash_art.label(mut v, mut stage, "title", "BUG SQUASH", 270.0, 214.0, 62.0, bloodshot.bugsquash_art.RED, true)
+                stage.layer_end(v)
+
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: step(t, 4.7, 0.3) })
+                bloodshot.bugsquash_art.label(mut v, mut stage, "sub", "Prod is under attack.", 270.0, 300.0, 22.0, bloodshot.bugsquash_art.TEXT, false)
+                stage.layer_end(v)
+            }
+
+            if t >= IMPACT && t < IMPACT + 0.3 {
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: 0.75 * (1.0 - step(t, IMPACT, 0.3)) })
+                bloodshot.bugsquash_art.block(mut v, "flash", 0.0, 0.0, SIZE, SIZE, 0.0, bloodshot.bugsquash_art.WHITE)
+                stage.layer_end(v)
+            }
+
+            if t >= 5.9 {
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: step(t, 5.9, 0.4) })
+                bloodshot.bugsquash_art.block(mut v, "out", 0.0, 0.0, SIZE, SIZE, 0.0, bloodshot.bugsquash_art.BG)
+                stage.layer_end(v)
+            }
+        }
+    }
+}
+
+fn scene() -> bloodshot.Scene<Intro> {
+    let duration = bloodshot.sec(6.4)
+    bloodshot.Scene<Intro> {
+        title: "Bug Squash intro",
+        spec: bloodshot.CanvasSpec {
+            width_px: bloodshot.EvenPx(1080u32),
+            height_px: bloodshot.EvenPx(1080u32),
+            fps: bloodshot.Fps(30u32),
+            shutter_samples: bloodshot.SubSamples(1u8),
+            shutter_deg: bloodshot.ShutterDeg(180u16),
+        },
+        duration_ns: duration,
+        rig: Intro {},
+        tl: bloodshot.CompiledTimeline.empty(duration),
+        audio: [],
+        auto_glide: true,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        bloodshot.run_cli(scene())
+    }
+}
