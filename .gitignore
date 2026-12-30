@@ -1,0 +1,20 @@
+# private notes
+.local/
+
+# secrets
+.env
+.env.*
+*.pem
+*.key
+
+# editor and agent settings
+.vscode/
+.idea/
+.claude/
+
+# OS and tools
+.DS_Store
+Thumbs.db
+.toolchain/
+target/
+*.log
