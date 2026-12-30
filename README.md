@@ -2,7 +2,16 @@
 
 A small endless arcade game for the browser: squash the bugs before they crash your server. The game logic is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly; a thin JavaScript page only draws it.
 
-**Status:** pipeline prototype. Blood moves 200 dots and the page draws them.
+**Status:** the core loop is playable. One kind of bug, no sound yet.
+
+## How to play
+
+- **Tap** a bug to squash it.
+- **Swipe** to slash several. One swipe only cuts so far, then lift and swipe again.
+- Each bug that reaches your server takes a tenth of its health. At zero, prod is down.
+- Quick squashes in a row build a combo worth more points. A miss or a bite ends it.
+
+Bugs spawn faster and walk quicker the longer you last.
 
 ## Versions
 
