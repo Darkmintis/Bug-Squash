@@ -45,6 +45,10 @@ pub const BOSS_STILL: u32 = 66
 pub const BOSS_BITE: u32 = 3
 /// How much nearer the server each of its stops is.
 const BOSS_STEP: f32 = 70.0
+/// Room a Heisenbug leaves at the top and bottom when it stops: the score bar is
+/// drawn over the top, and its health and "hit it" label stick out around it.
+pub const BOSS_ROOF: f32 = 260.0
+pub const BOSS_FLOOR: f32 = 190.0
 /// Half the gap between the two halves of a race condition.
 const RACE_SPREAD: f32 = 110.0
 /// A null pointer stops blinking this close to the server.
@@ -292,6 +296,11 @@ fn spawn_race(mut w: World, x: f32, y: f32) {
     w.bugs.push(second)
 }
 
+/// The nearest height to `y` at which a Heisenbug may stop.
+fn boss_height(w: World, y: f32) -> f32 {
+    std.f32.max(BOSS_ROOF, std.f32.min(y, w.height - BOSS_FLOOR))
+}
+
 fn spawn_boss(mut w: World) {
     let (x, y) = edge_point(mut w)
     let cx = w.width * 0.5
@@ -299,7 +308,7 @@ fn spawn_boss(mut w: World) {
     let dist = std.f32.hypot(x - cx, y - cy)
     let orbit = std.f32.min(w.width, w.height) * 0.4
     let tx = cx + (x - cx) / dist * orbit
-    let ty = cy + (y - cy) / dist * orbit
+    let ty = boss_height(w, cy + (y - cy) / dist * orbit)
     w.bugs.push(Bug { kind: HEISENBUG, x, y, hp: BOSS_HEALTH, timer: BOSS_MOVE, tx, ty, orbit })
     record(mut w, Event { kind: BOSS_ARRIVES, x: tx, y: ty, value: 0.0, bug: HEISENBUG })
 }
@@ -457,7 +466,7 @@ fn prowl(mut w: World, mut bug: Bug) {
         let swing = w.rng.range_f32(1.0, 1.7) * side
         let (x, y) = turned(w, cx + (bug.x - cx) / away * bug.orbit, cy + (bug.y - cy) / away * bug.orbit, swing)
         bug.tx = x
-        bug.ty = y
+        bug.ty = boss_height(w, y)
     }
 }
 

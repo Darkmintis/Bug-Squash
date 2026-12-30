@@ -351,3 +351,17 @@ test "a heisenbug left alone arrives after a few stops and bites hard" {
     assert ticks > 480 && ticks < 900
     assert w.health == MAX_HEALTH - BOSS_BITE
 }
+
+test "a heisenbug never stops under the score bar" {
+    for seed in 1..40 {
+        let w = landscape(seed)
+        spawn_boss(mut w)
+        for _ in 0..900 {
+            if w.bugs.len() == 0 { break }
+            crawl(mut w)
+            if w.bugs.len() == 1 && w.bugs[0].still && w.bugs[0].orbit >= SERVER_RADIUS + BOSS_STEP {
+                assert w.bugs[0].y >= BOSS_ROOF - 1.0 && w.bugs[0].y <= w.height - BOSS_FLOOR + 1.0
+            }
+        }
+    }
+}
