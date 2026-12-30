@@ -20,7 +20,7 @@ const TITLE = 2.6;
 const PLAY = 10;
 const FALL = 3.2;
 const END = 3.6;
-const WARMUP = 65; // seconds played before filming, so the screen is busy
+const WARMUP = 57; // seconds played before filming: the Heisenbug arrives 3 s in
 const SEED = 1767000000000;
 
 const CHROME = [
@@ -77,7 +77,8 @@ function inPage(seed) {
     return { instance: { exports: { ...real, g_frame } } };
   };
 
-  // The player. It slashes through clusters and taps stragglers.
+  // The player. It slashes through clusters, swipes race pairs together, taps
+  // stragglers, and goes for the Heisenbug when it stands.
   const unit = () => 1000 / Math.min(innerWidth, innerHeight);
   let stroke = null;
   let rest = 0;
@@ -94,9 +95,11 @@ function inPage(seed) {
     const h = innerHeight * unit();
     const bugs = [];
     for (let i = 0; i < (view?.[7] ?? 0); i++) {
-      const x = view[9 + i * 5];
-      const y = view[10 + i * 5];
-      if (x > 20 && x < w - 20 && y > 110 && y < h - 20) bugs.push({ x, y, d: Math.hypot(x - w / 2, y - h / 2) });
+      // x, y, ..., kind at 5, mood at 8, pair at 9: see game/sim.blood
+      const [x, y, , , , kind, , , mood, pair] = view.subarray(9 + i * 10, 19 + i * 10);
+      if (x > 20 && x < w - 20 && y > 110 && y < h - 20) {
+        bugs.push({ x, y, kind, mood, pair, d: Math.hypot(x - w / 2, y - h / 2) });
+      }
     }
     return bugs.sort((a, b) => a.d - b.d);
   }
@@ -127,6 +130,17 @@ function inPage(seed) {
     return samples;
   }
 
+  function swipe(targets) {
+    stroke = { points: slash(targets), next: 1 };
+    fire("pointerdown", stroke.points[0]);
+  }
+
+  function tap(bug) {
+    fire("pointerdown", bug);
+    fire("pointerup", bug);
+    rest = 9;
+  }
+
   function play() {
     if (stroke) {
       const point = stroke.points[stroke.next++];
@@ -137,17 +151,19 @@ function inPage(seed) {
       return;
     }
     if (rest > 0) return void rest--;
-    const bugs = visibleBugs();
+    const all = visibleBugs();
+    const boss = all.find((b) => b.kind === 4 && b.mood);
+    const bugs = all.filter((b) => b.kind !== 4);
+    if (boss && !(bugs[0]?.d < 230)) return tap(boss);
     if (!bugs.length) return;
-    const near = bugs.filter((b) => b.d < 560);
-    if (near.length >= 3) {
-      stroke = { points: slash(near.slice(0, 4)), next: 1 };
-      fire("pointerdown", stroke.points[0]);
-    } else if (bugs[0].d < 390) {
-      fire("pointerdown", bugs[0]);
-      fire("pointerup", bugs[0]);
-      rest = 9;
-    }
+    const half = bugs.find((b) => b.kind === 3 && b.d < 560);
+    const other = half && bugs.find((b) => b !== half && b.pair === half.pair);
+    if (other) return swipe([half, other]);
+    const near = bugs.filter((b) => b.d < 560 && b.kind !== 3);
+    if (near.length >= 3) return swipe(near.slice(0, 4));
+    // memory leaks are best hit early
+    const next = near.find((b) => b.d < 390 || b.kind === 1);
+    if (next) tap(next);
   }
 
   window.__run = (frames, playing) => {
@@ -251,7 +267,7 @@ try {
   console.log(`warmed up: score ${warm.score}, health ${warm.health}`);
   const action = await film(PLAY, true);
   console.log("filmed the action", await evaluate("__run(0, false)"));
-  for (let i = 0; i < 600 && (await evaluate("__run(0, false)")).health > 2; i++) await evaluate("__run(10, false)");
+  for (let i = 0; i < 600 && (await evaluate("__run(0, false)")).health > 3; i++) await evaluate("__run(10, false)");
   const fall = await film(FALL, false);
   console.log("filmed the fall", await evaluate("__run(0, false)"));
   const sounds = await evaluate("window.__sounds");
@@ -275,7 +291,7 @@ async function writeSoundtrack(sounds, action, fall) {
   wasm.__wasm_call_ctors?.();
   const at = wasm.blood_alloc(30000 * 4, 16) >>> 0;
   const clips = new Map();
-  for (let kind = 0; kind < 5; kind++) {
+  for (let kind = 0; kind < 9; kind++) {
     const n = wasm.g_sound(kind, 22050, at, 30000) >>> 0;
     clips.set(Math.round((n / 22050) * 1000), new Float32Array(wasm.memory.buffer, at, n).slice());
   }

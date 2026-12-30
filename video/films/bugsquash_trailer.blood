@@ -85,14 +85,14 @@ fn caption(
 
 fn gameplay(plate: bloodshot.VideoPlate, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: f32, t_ns: u64) {
     // a quick settle from a slight zoom at the start of each beat
-    let settle = (1.0 - step(t, 0.0, 0.5)) + (1.0 - step(t, 3.6, 0.45)) * (if t >= 3.6 { 1.0 } else { 0.0 }) +
-        (1.0 - step(t, 6.8, 0.45)) * (if t >= 6.8 { 1.0 } else { 0.0 })
+    // The beats: the swarm, the Heisenbug arriving at 3 s, and its fall at 7 s.
+    let settle = (1.0 - step(t, 0.0, 0.5)) + (1.0 - step(t, 3.0, 0.45)) * (if t >= 3.0 { 1.0 } else { 0.0 }) +
+        (1.0 - step(t, 7.0, 0.45)) * (if t >= 7.0 { 1.0 } else { 0.0 })
     let zoom = 1.0 + 0.05 * settle * settle
     stage.video(plate, t_ns, ui.Rect.new(W * (1.0 - zoom) * 0.5, H * (1.0 - zoom) * 0.5, W * zoom, H * zoom), 1.0)
-    caption(mut v, mut stage, t, 0.4, 3.0, "tap", "TAP TO SQUASH")
-    caption(mut v, mut stage, t, 3.6, 6.2, "swipe", "SWIPE TO SLASH")
-    caption(mut v, mut stage, t, 6.8, 8.8, "combo", "CHAIN COMBOS")
-    caption(mut v, mut stage, t, 9.2, 10.6, "guard", "GUARD THE SERVER")
+    caption(mut v, mut stage, t, 0.4, 2.7, "tap", "TAP. SWIPE. SQUASH.")
+    caption(mut v, mut stage, t, 3.2, 6.6, "boss", "BOSS FIGHT")
+    caption(mut v, mut stage, t, 7.8, 9.8, "guard", "GUARD THE SERVER")
 }
 
 fn end_card(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: f32) {
