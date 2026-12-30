@@ -119,6 +119,38 @@ function showMute() {
   $("mute").setAttribute("aria-pressed", String(muted));
 }
 
+// ── Intro ───────────────────────────────────────────────────────────────────
+
+/** A short silent film over the start screen. The game loads behind it. */
+function playIntro() {
+  if (location.search.includes("nointro") || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const intro = $("intro");
+  const video = intro.querySelector("video");
+  const close = () => {
+    if (intro.classList.contains("gone")) return;
+    intro.classList.add("gone"); // still catches taps while fading, so none starts a run
+    setTimeout(() => {
+      intro.hidden = true;
+      video.removeAttribute("src");
+      video.load();
+    }, 300);
+  };
+  intro.addEventListener("click", close);
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") close();
+  });
+  video.addEventListener("ended", close);
+  video.addEventListener("error", close);
+  intro.hidden = false;
+  video.muted = true; // browsers only autoplay silent video
+  video.src = "intro.mp4";
+  video.play().catch(close);
+  // a slow connection must not keep the player waiting
+  setTimeout(() => {
+    if (video.currentTime === 0) close();
+  }, 2500);
+}
+
 // ── Screen ──────────────────────────────────────────────────────────────────
 
 function resize() {
@@ -483,9 +515,11 @@ async function boot() {
   requestAnimationFrame(frame);
 }
 
+playIntro();
 resize();
 boot().catch((error) => {
   console.error(error);
+  $("intro").hidden = true; // do not hide the message behind the film
   $("detail").textContent = `Could not start: ${error.message}`;
   $("go").hidden = true;
 });
