@@ -2,6 +2,8 @@
 
 A small endless arcade game for the browser: squash the bugs before they crash your server. The game logic is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly; a thin JavaScript page only draws it.
 
+**[Play it in your browser](https://darkmintis.github.io/Bug-Squash/)**, on a phone or a computer.
+
 **Status:** the core loop is playable, with sound, an intro and a trailer. One kind of bug so far.
 
 [**Watch the trailer**](video/trailer.mp4) (19 s, with sound).
