@@ -56,7 +56,7 @@ The Battleship game passes its whole state as JSON on every action. That suits a
 3. Each animation frame, JS calls `g_frame(handle, ticks, buffer, length)`. Blood runs that many fixed 1/60 s ticks and writes flat `f32` records into the buffer.
 4. JS reads the buffer through a `Float32Array` view and draws it. No parsing.
 
-Pointer input goes in through `g_down`, `g_move` and `g_up`, and what happened (squash, bite) comes back in the same buffer. Sounds can be synthesized with WebAudio, so there are no audio files or licences to track.
+Pointer input goes in through `g_down`, `g_move` and `g_up`, and what happened (a squash, a bite, a blink, the boss arriving) comes back in the same buffer. `g_sound` fills a buffer with each sound effect, synthesized in Blood, so there are no audio files or licences to track.
 
 Two things learned from the compiler:
 
