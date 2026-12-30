@@ -1,0 +1,85 @@
+/// Sound effects, synthesized by Blood so the game ships no audio files.
+/// JavaScript asks for the samples once and only plays them.
+namespace bugsquash
+
+pub const SOUND_SQUASH: u32 = 0
+pub const SOUND_BITE: u32 = 1
+pub const SOUND_COMBO: u32 = 2
+pub const SOUND_START: u32 = 3
+pub const SOUND_OVER: u32 = 4
+pub const SOUNDS: u32 = 5
+
+const TAU: f32 = 6.2831855
+
+/// Length of a sound in milliseconds, or 0 for an unknown one.
+pub fn sound_millis(kind: u32) -> u64 {
+    if kind == SOUND_SQUASH {
+        180
+    } else if kind == SOUND_BITE {
+        320
+    } else if kind == SOUND_COMBO {
+        260
+    } else if kind == SOUND_START {
+        300
+    } else if kind == SOUND_OVER {
+        1100
+    } else {
+        0
+    }
+}
+
+/// Writes one sound at `rate` samples a second into `out` and returns how many.
+pub fn synth(kind: u32, rate: u32, mut out: [f32]) -> u64 {
+    let n = std.num.min(sound_millis(kind) * rate.to_u64() / 1000, out.len())
+    if n == 0 { return 0 }
+    let rng = std.rand.seeded(kind.to_u64() + 1)
+    let phase: f32 = 0.0
+    // Noise with the hiss taken off, which sounds wet and not like static.
+    let soft: f32 = 0.0
+    for i in 0..n {
+        let done = i.to_f32() / n.to_f32()
+        let seconds = i.to_f32() / rate.to_f32()
+        let fade = 1.0 - done
+        soft += (rng.range_f32(-1.0, 1.0) - soft) * 0.35
+        phase += TAU * pitch(kind, done) / rate.to_f32()
+        if phase > TAU { phase -= TAU }
+        let tone = std.f32.sin(phase)
+        let sample: f32 = if kind == SOUND_SQUASH {
+            // a falling thump under a short burst of goo
+            tone * fade * fade * 0.5 + soft * fade * fade * fade * fade * 0.9
+        } else if kind == SOUND_BITE {
+            let buzz: f32 = if tone > 0.0 { 0.45 } else { -0.45 }
+            (buzz + soft * 0.6) * fade * fade
+        } else if kind == SOUND_OVER {
+            // each of the three notes swells and dies away
+            let into: f32 = if done < 0.25 { done * 4.0 } else if done < 0.5 { (done - 0.25) * 4.0 } else { (done - 0.5) * 2.0 }
+            (tone * 0.5 + std.f32.sin(phase * 2.0) * 0.15) * (1.0 - into)
+        } else {
+            tone * fade * 0.4
+        }
+        let attack: f32 = if seconds < 0.004 { seconds / 0.004 } else { 1.0 }
+        let shaped = sample * attack
+        out[i] = if shaped > 1.0 { 1.0 } else if shaped < -1.0 { -1.0 } else { shaped }
+    }
+    n
+}
+
+/// Frequency in Hz at `done`, the fraction of the sound already played.
+fn pitch(kind: u32, done: f32) -> f32 {
+    if kind == SOUND_SQUASH {
+        300.0 - 240.0 * done
+    } else if kind == SOUND_BITE {
+        120.0 - 60.0 * done
+    } else if kind == SOUND_COMBO {
+        if done < 0.4 { 880.0 } else { 1320.0 }
+    } else if kind == SOUND_START {
+        330.0 + 660.0 * done
+    } else {
+        if done < 0.25 { 440.0 } else if done < 0.5 { 370.0 } else { 220.0 }
+    }
+}
+
+@export("g_sound")
+pub fn exported_sound(kind: u32, rate: u32, mut out: [f32]) -> u32 {
+    synth(kind, rate, mut out).to_u32()
+}
