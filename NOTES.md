@@ -65,7 +65,7 @@ Two things learned from the compiler:
 
 ## Bloodshot (for the intro and trailer)
 
-A film is Blood code compiled to a native program. To write one you need a **checkout of the Bloodshot repo**, with the film inside it under `src/examples/`. The standalone `bloodshot` download is the viewer. Our film sources will live in this repo and be copied into a pinned checkout to render.
+A film is Blood code compiled to a native program. To write one you need a **checkout of the Bloodshot repo**, with the film inside it under `src/examples/flagship/`. The standalone `bloodshot` download is the viewer. Our film sources live in [`video/films`](video/films) and [`video/render.sh`](video/render.sh) copies them into the pinned checkout inside the container.
 
 **GPU:** not strictly required. 3D tracing falls back to the CPU, and Linux is tested with software Vulkan. A GPU makes it faster.
 
@@ -73,7 +73,14 @@ A film is Blood code compiled to a native program. To write one you need a **che
 
 Ubuntu 24.04 only packages FFmpeg 6.1, but Bloodshot builds its own Linux release on Ubuntu 24.04 by downloading FFmpeg 8.1 and wgpu-native first (`.github/workflows/release.yml` at v0.1.1). We follow that recipe in a container. Windows is the other option; it is experimental in Bloodshot and needs LLVM and the Windows SDK.
 
-For the trailer's "real gameplay", screen-record the browser game and cut it with `bloodshot project`. Redrawing the game in Bloodshot would not be what players see.
+For the trailer's "real gameplay", [`video/capture.mjs`](video/capture.mjs) films the browser game and the film plays that footage with `Stage.video`. Redrawing the game in Bloodshot would not be what players see. The script gives the page a clock it controls, so every frame is exact however slow the screenshots are.
+
+Things learned while writing the films:
+
+- A closure may only be stored if it captures nothing, so shared drawing code takes a small struct instead.
+- A frame holds at most 4096 triangles. A bug here costs about 80.
+- On the CPU, a 1080p frame with 8 motion-blur samples takes about a second. Our films use 1.
+- Headless Chrome takes over a second per screenshot with the GPU path and about 80 ms with `--disable-gpu`.
 
 ## Known risks
 

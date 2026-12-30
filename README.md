@@ -2,7 +2,9 @@
 
 A small endless arcade game for the browser: squash the bugs before they crash your server. The game logic is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly; a thin JavaScript page only draws it.
 
-**Status:** the core loop is playable, with sound. One kind of bug so far.
+**Status:** the core loop is playable, with sound, an intro and a trailer. One kind of bug so far.
+
+[**Watch the trailer**](video/trailer.mp4) (19 s, with sound).
 
 ## How to play
 
@@ -20,7 +22,7 @@ Turn sound on or off from the start and game over screens, or with the **M** key
 | Tool | Version |
 |---|---|
 | Blood | 0.0.23 |
-| Bloodshot (intro and trailer, later) | 0.1.1 |
+| Bloodshot (intro and trailer) | 0.1.1 |
 
 ## Build
 
@@ -38,7 +40,17 @@ node scripts/smoke.mjs         # load the module the way the page does
 python3 -m http.server 8765 --directory site
 ```
 
-Then open <http://127.0.0.1:8765/>.
+Then open <http://127.0.0.1:8765/>. Add `?nointro` to the address to skip the intro.
+
+## Videos
+
+Both films are [Bloodshot](https://github.com/anomalyco/bloodshot) programs in [`video/films`](video/films). The trailer's gameplay is the real page, played by a script and filmed frame by frame, and its sounds are the game's own.
+
+```sh
+bash video/make.sh   # writes site/intro.mp4 and video/trailer.mp4
+```
+
+It needs Docker, Node 22+, Chrome and ffmpeg. Bloodshot renders on the CPU inside the container, so it takes a while.
 
 ## Layout
 
@@ -47,6 +59,7 @@ Then open <http://127.0.0.1:8765/>.
 | `game/` | Simulation and tests, in Blood |
 | `site/` | The page and the built `game.wasm` |
 | `scripts/` | Setup, build and smoke test |
+| `video/` | The two films, the gameplay recorder and the render container |
 | [`NOTES.md`](NOTES.md) | How Blood, WebAssembly and Bloodshot fit together |
 
 ## License
