@@ -42,6 +42,29 @@ canvas {
 #health { display: block; height: 100%; width: 100%; background: #4ade80; transition: width 0.15s; }
 #hud #combo { min-height: 1.3em; margin-top: 4px; color: #ffd166; }
 
+/* what a new kind of bug does, under the health bar */
+#news {
+  position: fixed;
+  top: calc(max(12px, env(safe-area-inset-top)) + 74px);
+  left: 50%;
+  translate: -50%;
+  width: max-content;
+  max-width: calc(100% - 48px);
+  margin: 0;
+  padding: 9px 16px;
+  border: 1px solid #ffd166;
+  border-radius: 18px;
+  background: rgb(15 22 29 / 0.94);
+  color: #ffd166;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+  pointer-events: none;
+  animation: news-in 0.25s ease-out;
+}
+#news[hidden] { display: none; }
+@keyframes news-in { from { opacity: 0; transform: translateY(-10px); } }
+
 #overlay {
   position: fixed;
   inset: 0;

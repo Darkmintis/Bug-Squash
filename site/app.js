@@ -11,15 +11,36 @@ const SHORT_SIDE = 1000; // world units along the shorter side of the screen
 const BUG_RADIUS = 34;
 const SERVER_RADIUS = 80;
 const HEADER = 9;
-const BUG_STRIDE = 5;
-const EVENT_STRIDE = 4;
-const SQUASH = 1;
-const CAPACITY = 1100; // floats: header, 150 bugs and 64 events fit
+const BUG_STRIDE = 10;
+const EVENT_STRIDE = 5;
+const CAPACITY = 1850; // floats: header, 150 bugs and 64 events fit
+const BOSS_HEALTH = 8;
+const KIND = { normal: 0, leak: 1, nullPointer: 2, race: 3, boss: 4 };
+const EVENT = { squash: 1, bite: 2, hurt: 3, needsBoth: 4, dodge: 5, blink: 6, bossArrives: 7, bossDown: 8 };
 
 // Must match game/sound.blood.
-const SOUND = { squash: 0, bite: 1, combo: 2, start: 3, over: 4 };
+const SOUND = { squash: 0, bite: 1, combo: 2, start: 3, over: 4, hit: 5, blink: 6, boss: 7, win: 8 };
 const SOUND_RATE = 22050;
 const SOUND_CAPACITY = 30000; // floats: the longest sound fits
+
+// How each kind looks, in KIND order: body, head, shine, legs.
+const LOOKS = [
+  ["#ff4d5e", "#9e2a3a", "#ff8a94", "#c23a48"],
+  ["#ff9f1c", "#a35c00", "#ffc670", "#cf7d08"],
+  ["#4cc9f0", "#1b6a87", "#b2ecfd", "#2f9cc0"],
+  ["#b388ff", "#573a99", "#dbc7ff", "#8b64d3"],
+  ["#ffd166", "#74570f", "#fff1c2", "#d6a532"],
+];
+const SPRITE_SIZE = 2.2; // sprites are drawn at the boss's size and scaled down
+
+// Said the first time each new kind is on screen in a run.
+const NEWS = [
+  "",
+  "MEMORY LEAK: it grows. Squash it early.",
+  "NULL POINTER: it blinks away.",
+  "RACE CONDITION: slash both in one swipe.",
+  "HEISENBUG: hit it when it stops!",
+];
 
 const BEST_KEY = "bug-squash-best";
 const MUTE_KEY = "bug-squash-muted";
@@ -36,6 +57,10 @@ let mode = "loading"; // loading, ready, playing, over
 let sprites = [];
 let splats = [];
 let popups = [];
+let glitches = [];
+let seen = new Set(); // kinds already introduced this run
+let newsTimer = 0;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const trails = new Map(); // pointer id -> recent points
 let bittenAt = -1e9;
 let best = loadBest();
@@ -123,7 +148,7 @@ function showMute() {
 
 /** A short silent film over the start screen. The game loads behind it. */
 function playIntro() {
-  if (location.search.includes("nointro") || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (location.search.includes("nointro") || calm) return;
   const intro = $("intro");
   const video = intro.querySelector("video");
   const close = () => {
@@ -161,13 +186,14 @@ function resize() {
   canvas.height = Math.round(height * ratio);
   const unit = SHORT_SIDE / Math.min(width, height);
   field = { w: width * unit, h: height * unit, scale: canvas.width / (width * unit) };
-  sprites = [makeBug(0), makeBug(1)];
+  sprites = LOOKS.map((_, kind) => [makeBug(0, kind), makeBug(1, kind)]);
   if (world) wasm.g_resize(world, field.w, field.h);
 }
 
-/** One walking pose of a bug, facing right, drawn once per screen size. */
-function makeBug(pose) {
-  const r = BUG_RADIUS * field.scale;
+/** One walking pose of a kind of bug, facing right, drawn once per screen size. */
+function makeBug(pose, kind) {
+  const [body, head, shine, legs] = LOOKS[kind];
+  const r = BUG_RADIUS * SPRITE_SIZE * field.scale;
   const sprite = document.createElement("canvas");
   sprite.width = sprite.height = Math.ceil(r * 4);
   const g = sprite.getContext("2d");
@@ -176,7 +202,7 @@ function makeBug(pose) {
   g.lineCap = "round";
   g.lineJoin = "round";
 
-  g.strokeStyle = "#c23a48";
+  g.strokeStyle = legs;
   g.lineWidth = 0.17;
   for (const side of [-1, 1]) {
     for (let leg = 0; leg < 3; leg++) {
@@ -204,14 +230,44 @@ function makeBug(pose) {
     g.quadraticCurveTo(1.55, side * 0.3, 1.7, side * (pose ? 0.75 : 0.6));
     g.stroke();
   }
-  oval(0.75, 0, 0.45, 0.45, "#9e2a3a");
-  oval(-0.2, 0, 0.95, 0.72, "#ff4d5e");
-  oval(-0.3, -0.22, 0.55, 0.22, "#ff8a94");
-  g.strokeStyle = "#9e2a3a";
+  oval(0.75, 0, 0.45, 0.45, head);
+  oval(-0.2, 0, 0.95, 0.72, body);
+  oval(-0.3, -0.22, 0.55, 0.22, shine);
+  g.strokeStyle = head;
   g.beginPath();
   g.moveTo(-1.15, 0);
   g.lineTo(0.6, 0);
   g.stroke();
+  // what sets each kind apart
+  if (kind === KIND.leak) {
+    oval(-0.62, 0.3, 0.18, 0.18, shine);
+    oval(-0.12, 0.36, 0.11, 0.11, shine);
+    oval(0.12, -0.02, 0.08, 0.08, shine);
+  } else if (kind === KIND.nullPointer) {
+    g.lineWidth = 0.13;
+    g.beginPath();
+    g.arc(-0.3, 0, 0.34, 0, Math.PI * 2);
+    g.moveTo(-0.62, 0.38);
+    g.lineTo(0.02, -0.38);
+    g.stroke();
+  } else if (kind === KIND.race) {
+    g.lineWidth = 0.17;
+    for (const x of [-0.62, -0.12]) {
+      g.beginPath();
+      g.moveTo(x, -0.58);
+      g.lineTo(x + 0.22, 0);
+      g.lineTo(x, 0.58);
+      g.stroke();
+    }
+  } else if (kind === KIND.boss) {
+    // a question mark: nobody knows where it is until it stops
+    g.lineWidth = 0.15;
+    g.beginPath();
+    g.arc(-0.12, 0, 0.27, Math.PI, Math.PI * 2.5);
+    g.lineTo(-0.5, 0.27);
+    g.stroke();
+    oval(-0.82, 0.27, 0.09, 0.09, head);
+  }
   for (const side of [-1, 1]) {
     oval(0.95, side * 0.2, 0.14, 0.14, "#fff");
     oval(1.0, side * 0.2, 0.07, 0.07, "#12060a");
@@ -226,7 +282,7 @@ function drawSplats(now) {
   for (const splat of splats) {
     const age = (now - splat.born) / 2500;
     ctx.globalAlpha = 0.75 * (1 - age);
-    ctx.fillStyle = "#7dff9b";
+    ctx.fillStyle = splat.color;
     ctx.beginPath();
     const spread = Math.min(1, (now - splat.born) / 90);
     for (const drop of splat.drops) {
@@ -273,19 +329,114 @@ function drawServer(now, health, maxHealth) {
   }
 }
 
-function drawBugs(view, count) {
-  const sx = field.scale;
+function ring(x, y, r, color, width) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+function label(text, x, y, size, color) {
+  ctx.textAlign = "center";
+  ctx.font = `bold ${size}px ui-monospace, Menlo, Consolas, monospace`;
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+}
+
+/** The thread between the two halves of a race condition. */
+function drawLinks(view, count, now) {
+  const ends = new Map();
+  ctx.setLineDash([18, 14]);
+  ctx.lineDashOffset = calm ? 0 : -now / 20;
   for (let i = 0; i < count; i++) {
     const at = HEADER + i * BUG_STRIDE;
-    const x = view[at];
-    const y = view[at + 1];
-    const hx = view[at + 2];
-    const hy = view[at + 3];
-    const sprite = sprites[Math.floor(view[at + 4] * 2) % 2];
-    ctx.setTransform(hx, hy, -hy, hx, x * sx, y * sx);
-    ctx.drawImage(sprite, -sprite.width / 2, -sprite.height / 2);
+    if (view[at + 5] !== KIND.race) continue;
+    const other = ends.get(view[at + 9]);
+    if (other === undefined) {
+      ends.set(view[at + 9], at);
+      continue;
+    }
+    ctx.strokeStyle = LOOKS[KIND.race][0];
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(view[other], view[other + 1]);
+    ctx.lineTo(view[at], view[at + 1]);
+    ctx.stroke();
   }
-  ctx.setTransform(sx, 0, 0, sx, 0, 0);
+  ctx.setLineDash([]);
+}
+
+/** The Heisenbug's health, and the call to hit it while it stands. */
+function drawBoss(x, y, radius, hp, still, now) {
+  const width = radius * 2.4;
+  const top = y - radius * 2;
+  ctx.fillStyle = "#1d2a38";
+  ctx.fillRect(x - width / 2, top, width, 12);
+  ctx.fillStyle = "#ffd166";
+  ctx.fillRect(x - width / 2, top, (width * hp) / BOSS_HEALTH, 12);
+  if (!still) return;
+  const beat = calm ? 0 : (now % 400) / 400;
+  ctx.globalAlpha = 1 - beat * 0.6;
+  ring(x, y, radius * (1.35 + beat * 0.35), "#ffd166", 7);
+  ctx.globalAlpha = 1;
+  label("HIT IT!", x, y + radius * 2.2, 40, "#ffd166");
+}
+
+function drawBugs(view, count, now) {
+  const sx = field.scale;
+  drawLinks(view, count, now);
+  for (let i = 0; i < count; i++) {
+    const at = HEADER + i * BUG_STRIDE;
+    const [x, y, hx, hy, phase, kind, radius, hp, mood] = view.subarray(at, at + BUG_STRIDE);
+    const sprite = sprites[kind][Math.floor(phase * 2) % 2];
+    const size = radius / (BUG_RADIUS * SPRITE_SIZE);
+    const place = (dx, alpha) => {
+      ctx.globalAlpha = alpha;
+      ctx.setTransform(hx * size, hy * size, -hy * size, hx * size, (x + dx) * sx, y * sx);
+      ctx.drawImage(sprite, -sprite.width / 2, -sprite.height / 2);
+    };
+    if (kind === KIND.nullPointer && mood > 0) {
+      // about to blink: it flickers, or only fades if motion is reduced
+      place(0, calm ? 0.5 : Math.floor(now / 60) % 2 ? 0.25 : 1);
+    } else if (kind === KIND.boss && !mood) {
+      // dashing: smeared and see-through, and it cannot be hurt
+      const jitter = calm ? 16 : Math.sin(now / 35) * 18;
+      place(-jitter, 0.25);
+      place(jitter, 0.25);
+      place(0, 0.7);
+    } else {
+      place(0, 1);
+    }
+    ctx.globalAlpha = 1;
+    ctx.setTransform(sx, 0, 0, sx, 0, 0);
+    if (kind === KIND.boss) {
+      drawBoss(x, y, radius, hp, mood, now);
+    } else if (kind === KIND.leak && hp > 1) {
+      // hits it still takes
+      ctx.fillStyle = LOOKS[KIND.leak][2];
+      for (let pip = 0; pip < hp; pip++) {
+        ctx.beginPath();
+        ctx.arc(x + (pip - (hp - 1) / 2) * 22, y - radius - 24, 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (kind === KIND.race && mood) {
+      ring(x, y, radius * 1.45, "#fff", 4); // caught, now its partner
+    }
+  }
+}
+
+/** What a null pointer leaves where it was. */
+function drawGlitches(now) {
+  glitches = glitches.filter((g) => now - g.born < 280);
+  ctx.fillStyle = LOOKS[KIND.nullPointer][0];
+  for (const glitch of glitches) {
+    ctx.globalAlpha = 1 - (now - glitch.born) / 280;
+    for (let i = 0; i < 4; i++) {
+      ctx.fillRect(glitch.x - 44 + ((i * 37) % 32), glitch.y - 30 + i * 18, 68 - i * 9, 7);
+    }
+  }
+  ctx.globalAlpha = 1;
 }
 
 function drawTrails(now) {
@@ -305,52 +456,93 @@ function drawTrails(now) {
 }
 
 function drawPopups(now) {
-  popups = popups.filter((p) => now - p.born < 700);
-  ctx.textAlign = "center";
-  ctx.font = "bold 40px ui-monospace, Menlo, Consolas, monospace";
-  ctx.fillStyle = "#ffd166";
+  popups = popups.filter((p) => now - p.born < p.life);
   for (const popup of popups) {
-    const age = (now - popup.born) / 700;
-    ctx.globalAlpha = 1 - age;
-    ctx.fillText(popup.text, popup.x, popup.y - 40 - age * 60);
+    const age = (now - popup.born) / popup.life;
+    ctx.globalAlpha = 1 - age * age;
+    label(popup.text, popup.x, popup.y - 40 - age * 60, popup.size, popup.color);
   }
   ctx.globalAlpha = 1;
 }
 
 // ── Game flow ───────────────────────────────────────────────────────────────
 
-function addSplat(x, y, now) {
-  const drops = [{ dx: 0, dy: 0, r: BUG_RADIUS * 0.8 }];
-  for (let i = 0; i < 9; i++) {
+function addSplat(x, y, now, size = 1, color = "#7dff9b") {
+  const drops = [{ dx: 0, dy: 0, r: BUG_RADIUS * 0.8 * size }];
+  for (let i = 0; i < 9 * size; i++) {
     const angle = Math.random() * Math.PI * 2;
-    const reach = BUG_RADIUS * (0.6 + Math.random() * 1.3);
-    drops.push({ dx: Math.cos(angle) * reach, dy: Math.sin(angle) * reach, r: 4 + Math.random() * 11 });
+    const reach = BUG_RADIUS * (0.6 + Math.random() * 1.3) * size;
+    drops.push({ dx: Math.cos(angle) * reach, dy: Math.sin(angle) * reach, r: (4 + Math.random() * 11) * Math.sqrt(size) });
   }
-  splats.push({ x, y, born: now, drops });
+  splats.push({ x, y, born: now, drops, color });
   if (splats.length > 60) splats.shift();
 }
 
-function readEvents(view, bugs, count, now) {
+function popup(x, y, text, now, color = "#ffd166", size = 40, life = 700) {
+  popups.push({ x, y, text, born: now, color, size, life });
+}
+
+/** A short line under the health bar. */
+function announce(text) {
+  $("news").textContent = text;
+  $("news").hidden = false;
+  clearTimeout(newsTimer);
+  newsTimer = setTimeout(() => ($("news").hidden = true), 3200);
+}
+
+/** Explain each new kind the first time it comes into view. */
+function spotNewKinds(view, count) {
+  for (let i = 0; i < count; i++) {
+    const at = HEADER + i * BUG_STRIDE;
+    const kind = view[at + 5];
+    if (!kind || kind === KIND.boss || seen.has(kind)) continue;
+    if (view[at] > 0 && view[at] < field.w && view[at + 1] > 0 && view[at + 1] < field.h) {
+      seen.add(kind);
+      announce(NEWS[kind]);
+    }
+  }
+}
+
+function readEvents(view, bugs, count, multiplier, now) {
   let squashes = 0;
   for (let i = 0; i < count; i++) {
     const at = HEADER + bugs * BUG_STRIDE + i * EVENT_STRIDE;
-    const x = view[at + 1];
-    const y = view[at + 2];
-    if (view[at] === SQUASH) {
+    const [type, x, y, value] = view.subarray(at, at + EVENT_STRIDE);
+    if (type === EVENT.squash) {
       addSplat(x, y, now);
-      popups.push({ x, y, text: `+${view[at + 3]}`, born: now });
+      popup(x, y, `+${value}`, now);
       navigator.vibrate?.(12);
       // A slash can squash many at once: space them out and stop at four.
-      // The pitch climbs with the combo (view[at + 3] is 10 x the multiplier).
+      // The pitch climbs with the combo.
       if (squashes < 4) {
-        const rate = 1 + (view[at + 3] / 10 - 1) * 0.09 + (Math.random() - 0.5) * 0.12;
+        const rate = 1 + (multiplier - 1) * 0.09 + (Math.random() - 0.5) * 0.12;
         play(SOUND.squash, { rate, delay: squashes * 0.035 });
       }
       squashes += 1;
-    } else {
+    } else if (type === EVENT.bite) {
       bittenAt = now;
       navigator.vibrate?.(60);
       play(SOUND.bite);
+    } else if (type === EVENT.hurt) {
+      addSplat(x, y, now, 0.5);
+      play(SOUND.hit);
+    } else if (type === EVENT.needsBoth) {
+      popup(x, y, "SLASH BOTH", now, LOOKS[KIND.race][2]);
+      play(SOUND.hit, { rate: 0.6 });
+    } else if (type === EVENT.dodge) {
+      popup(x, y, "DODGED", now);
+      play(SOUND.hit, { rate: 1.6 });
+    } else if (type === EVENT.blink) {
+      glitches.push({ x, y, born: now });
+      play(SOUND.blink, { volume: 0.6 });
+    } else if (type === EVENT.bossArrives) {
+      announce(NEWS[KIND.boss]);
+      play(SOUND.boss);
+    } else if (type === EVENT.bossDown) {
+      addSplat(x, y, now, 3, LOOKS[KIND.boss][0]);
+      popup(x, y, `HEISENBUG FIXED +${value}`, now, LOOKS[KIND.boss][0], 52, 1500);
+      navigator.vibrate?.([30, 40, 80]);
+      play(SOUND.win);
     }
   }
 }
@@ -372,6 +564,9 @@ function start() {
   wasm.g_reset(world, BigInt(Date.now()));
   splats = [];
   popups = [];
+  glitches = [];
+  seen = new Set();
+  $("news").hidden = true;
   trails.clear();
   bittenAt = -1e9;
   lastMultiplier = 1;
@@ -385,6 +580,7 @@ function start() {
 
 function gameOver(score, squashed, seconds) {
   mode = "over";
+  $("news").hidden = true;
   play(SOUND.over, { delay: 0.25 });
   const record = score > best;
   if (record) {
@@ -487,10 +683,11 @@ async function boot() {
     // A fresh view each frame: growing wasm memory detaches old ones.
     const view = new Float32Array(wasm.memory.buffer, buffer, written);
     const [health, maxHealth, score, , multiplier, squashed, seconds, bugs, events] = view;
-    readEvents(view, bugs, events, now);
+    readEvents(view, bugs, events, multiplier, now);
     if (multiplier > lastMultiplier) play(SOUND.combo, { delay: 0.08, rate: 1 + (multiplier - 2) * 0.07 });
     lastMultiplier = multiplier;
     updateHud(health, maxHealth, score, multiplier);
+    if (mode === "playing") spotNewKinds(view, bugs);
     if (mode === "playing" && health === 0) gameOver(score, squashed, seconds);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -498,7 +695,8 @@ async function boot() {
     ctx.setTransform(field.scale, 0, 0, field.scale, 0, 0);
     drawSplats(now);
     if (mode !== "ready") drawServer(now, health, maxHealth); // else it shows through the text
-    drawBugs(view, bugs);
+    drawBugs(view, bugs, now);
+    drawGlitches(now);
     drawTrails(now);
     drawPopups(now);
 

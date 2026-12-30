@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const HEADER = 9;
-const BUG_STRIDE = 5;
-const CAPACITY = 1100;
+const BUG_STRIDE = 10;
+const EVENT_STRIDE = 5;
+const CAPACITY = 1850;
 
 const bytes = await readFile(new URL("../site/game.wasm", import.meta.url));
 assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(bytes)), [], "no host imports");
@@ -68,15 +69,34 @@ for (let i = 0; i < FRAMES; i++) {
 }
 const microseconds = ((performance.now() - started) * 1000) / FRAMES;
 
+wasm.g_reset(world, 7n);
+const kinds = new Set();
+for (let tick = 0; tick < 75 * 60; tick++) {
+  state = frame(1);
+  for (let i = 0; i < state.bugs; i++) kinds.add(state.view[HEADER + i * BUG_STRIDE + 5]);
+  if (state.health === 0) break;
+  // hit whatever is on screen, a few times a second, swiping race pairs together
+  if (tick % 5 || !state.bugs) continue;
+  const bugs = Array.from({ length: state.bugs }, (_, i) => state.view.subarray(HEADER + i * BUG_STRIDE, HEADER + (i + 1) * BUG_STRIDE));
+  const target = bugs.filter((b) => b[0] > 0 && b[0] < 2000 && b[1] > 0 && b[1] < 1000 && (b[5] !== 4 || b[8]))
+    .sort((a, b) => Math.hypot(a[0] - 1000, a[1] - 500) - Math.hypot(b[0] - 1000, b[1] - 500))[0];
+  if (!target) continue;
+  wasm.g_down(world, 3, target[0], target[1]);
+  const partner = target[5] === 3 && bugs.find((b) => b !== target && b[9] === target[9]);
+  if (partner) wasm.g_move(world, 3, partner[0], partner[1]);
+  wasm.g_up(world, 3);
+}
+assert.deepEqual([...kinds].sort(), [0, 1, 2, 3, 4], "every kind of bug turns up within 75 s");
+
 const samples = wasm.blood_alloc(30000 * 4, 16) >>> 0;
-for (let kind = 0; kind < 5; kind++) {
+for (let kind = 0; kind < 9; kind++) {
   const length = wasm.g_sound(kind, 22050, samples, 30000) >>> 0;
   const clip = new Float32Array(wasm.memory.buffer, samples, length);
-  assert.ok(length > 3000 && clip.some((v) => Math.abs(v) > 0.2), `sound ${kind} is audible`);
+  assert.ok(length > 1500 && clip.some((v) => Math.abs(v) > 0.2), `sound ${kind} is audible`);
   assert.ok(clip.every((v) => v >= -1 && v <= 1), `sound ${kind} stays in range`);
 }
 
 assert.equal(wasm.g_frame(0n, 1, buffer, CAPACITY), 0, "a bad handle writes nothing");
-assert.ok(HEADER + 150 * BUG_STRIDE + 64 * 4 <= CAPACITY, "the buffer holds a full screen");
+assert.ok(HEADER + 150 * BUG_STRIDE + 64 * EVENT_STRIDE <= CAPACITY, "the buffer holds a full screen");
 
 console.log(`ok: ${bytes.length} byte module, ${microseconds.toFixed(1)} us per frame, up to ${busiest} bugs`);
