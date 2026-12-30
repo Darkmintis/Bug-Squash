@@ -1,40 +1,192 @@
 namespace bugsquash
 
-test "a new world has every dot on the field" {
-    let w = new_world(1)
-    assert w.dots.len() == DOTS
-    for dot in w.dots {
-        assert dot.x >= 0.0 && dot.x <= FIELD
-        assert dot.y >= 0.0 && dot.y <= FIELD
-    }
+priv fn landscape(seed: u64) -> World { new_world(seed, 1778.0, 1000.0) }
+
+priv fn portrait(seed: u64) -> World { new_world(seed, 1000.0, 2160.0) }
+
+/// A bug that stands still, for exact hit tests.
+priv fn put_bug(mut w: World, x: f32, y: f32) {
+    w.bugs.push(Bug { x, y, hx: 1.0, hy: 0.0, speed: 0.0, phase: 0.0 })
 }
 
-test "dots stay on the field for a three minute run" {
-    let w = new_world(2)
-    for _ in 0..10800 {
+priv fn run(mut w: World, ticks: u64) {
+    for _ in 0..ticks { step(mut w) }
+}
+
+/// Plays until the server dies or `limit` ticks pass. Every `every` ticks it taps
+/// the on-screen bug nearest the server, never missing.
+priv fn play(mut w: World, every: u64, limit: u64) {
+    for tick in 0..limit {
+        if is_over(w) { return }
         step(mut w)
-        for dot in w.dots {
-            assert dot.x >= 0.0 && dot.x <= FIELD
-            assert dot.y >= 0.0 && dot.y <= FIELD
+        if tick % every == 0 {
+            let best: f32 = 100000.0
+            let at: u64 = MAX_BUGS
+            for i in 0..w.bugs.len() {
+                let bug = w.bugs[i]
+                let on_screen = bug.x >= 0.0 && bug.x <= w.width && bug.y >= 0.0 && bug.y <= w.height
+                let dist = std.f32.hypot(bug.x - w.width * 0.5, bug.y - w.height * 0.5)
+                if on_screen && dist < best {
+                    best = dist
+                    at = i
+                }
+            }
+            if at < w.bugs.len() {
+                let bug = w.bugs[at]
+                press(mut w, 1, bug.x, bug.y)
+                release(mut w, 1)
+            }
         }
     }
 }
 
-test "the same seed gives the same run" {
-    let a = new_world(7)
-    let b = new_world(7)
-    for _ in 0..600 {
-        step(mut a)
-        step(mut b)
-    }
-    for i in 0..DOTS {
-        assert a.dots[i].x == b.dots[i].x
-        assert a.dots[i].y == b.dots[i].y
-    }
+test "bugs spawn at the edge and walk toward the server" {
+    let w = portrait(1)
+    run(mut w, 30)
+    assert w.bugs.len() == 1
+    let start = w.bugs[0]
+    assert start.x <= 0.0 || start.x >= w.width || start.y <= 0.0 || start.y >= w.height
+    let before = std.f32.hypot(start.x - 500.0, start.y - 1080.0)
+    run(mut w, 60)
+    let after = w.bugs[0]
+    assert std.f32.hypot(after.x - 500.0, after.y - 1080.0) < before
 }
 
-test "draw writes only as many dots as fit" {
-    let w = new_world(3)
-    let out: Vec<f32> = Vec.filled(10, 0.0)
-    assert draw(w, mut out) == 3
+test "spawns come faster and bugs walk quicker as time passes" {
+    assert spawn_gap(0) == 75
+    assert spawn_gap(3600) < spawn_gap(0)
+    assert spawn_gap(1000000) == 8
+    assert travel_ticks(3600) < travel_ticks(0)
+    assert travel_ticks(1000000) == 100
+}
+
+test "a tap squashes a bug and scores" {
+    let w = landscape(1)
+    put_bug(mut w, 200.0, 200.0)
+    press(mut w, 1, 230.0, 200.0)
+    assert w.bugs.len() == 0
+    assert w.squashed == 1
+    assert w.score == 10
+}
+
+test "a tap that misses breaks the combo" {
+    let w = landscape(1)
+    put_bug(mut w, 200.0, 200.0)
+    put_bug(mut w, 900.0, 200.0)
+    press(mut w, 1, 200.0, 200.0)
+    release(mut w, 1)
+    assert w.combo == 1
+    press(mut w, 1, 500.0, 500.0)
+    release(mut w, 1)
+    assert w.bugs.len() == 1
+    assert w.combo == 0
+}
+
+test "one swipe slashes every bug it crosses" {
+    let w = landscape(1)
+    put_bug(mut w, 300.0, 200.0)
+    put_bug(mut w, 500.0, 200.0)
+    put_bug(mut w, 700.0, 200.0)
+    press(mut w, 1, 150.0, 200.0)
+    let left = drag(mut w, 1, 850.0, 200.0)
+    assert w.squashed == 3
+    assert left < 100
+}
+
+test "one swipe cannot cut forever" {
+    let w = landscape(1)
+    put_bug(mut w, 1500.0, 200.0)
+    press(mut w, 1, 100.0, 200.0)
+    assert drag(mut w, 1, 1700.0, 200.0) == 0
+    assert w.bugs.len() == 1
+    let _ = drag(mut w, 1, 100.0, 200.0)
+    assert w.bugs.len() == 1
+}
+
+test "a combo raises the multiplier and then times out" {
+    let w = landscape(1)
+    for i in 0..6u64 {
+        put_bug(mut w, 100.0 + i.to_f32() * 200.0, 100.0)
+        press(mut w, 1, 100.0 + i.to_f32() * 200.0, 100.0)
+    }
+    assert w.combo == 6
+    assert multiplier(w.combo) == 2
+    assert w.score == 4 * 10 + 2 * 20
+    run(mut w, COMBO_TICKS.to_u64())
+    assert w.combo == 0
+}
+
+test "a bug that arrives costs health and breaks the combo" {
+    let w = landscape(1)
+    put_bug(mut w, 200.0, 200.0)
+    press(mut w, 1, 200.0, 200.0)
+    put_bug(mut w, w.width * 0.5, w.height * 0.5)
+    step(mut w)
+    assert w.health == MAX_HEALTH - 1
+    assert w.combo == 0
+}
+
+test "the run ends at zero health and then nothing changes" {
+    let w = landscape(1)
+    for _ in 0..MAX_HEALTH { put_bug(mut w, w.width * 0.5, w.height * 0.5) }
+    step(mut w)
+    assert is_over(w)
+    let ticks = w.ticks
+    put_bug(mut w, 200.0, 200.0)
+    press(mut w, 1, 200.0, 200.0)
+    step(mut w)
+    assert w.ticks == ticks
+    assert w.squashed == 0
+}
+
+test "a player who does nothing loses within half a minute" {
+    let w = portrait(4)
+    run(mut w, 1800)
+    assert is_over(w)
+    assert w.ticks > 600
+}
+
+test "a steady player on a phone lasts one to four minutes" {
+    let w = portrait(5)
+    play(mut w, 18, 14400)
+    assert is_over(w)
+    assert w.ticks > 3600
+}
+
+test "a steady player on a desktop lasts one to four minutes" {
+    let w = landscape(6)
+    play(mut w, 18, 14400)
+    assert is_over(w)
+    assert w.ticks > 3600
+}
+
+test "the same seed and taps give the same run" {
+    let a = landscape(7)
+    let b = landscape(7)
+    play(mut a, 25, 3000)
+    play(mut b, 25, 3000)
+    assert a.score == b.score
+    assert a.ticks == b.ticks
+    assert a.health == b.health
+}
+
+test "turning the screen keeps bugs around the server" {
+    let w = portrait(1)
+    put_bug(mut w, 600.0, 1180.0)
+    resize(mut w, 2160.0, 1000.0)
+    assert w.bugs[0].x == 1180.0
+    assert w.bugs[0].y == 600.0
+}
+
+test "write reports the run and hands over events once" {
+    let w = landscape(1)
+    put_bug(mut w, 200.0, 200.0)
+    put_bug(mut w, 900.0, 200.0)
+    press(mut w, 1, 200.0, 200.0)
+    let out: Vec<f32> = Vec.filled(100, 0.0)
+    assert write(mut w, mut out) == HEADER + BUG_STRIDE + EVENT_STRIDE
+    assert out[2] == 10.0
+    assert out[7] == 1.0
+    assert out[8] == 1.0
+    assert write(mut w, mut out) == HEADER + BUG_STRIDE
 }

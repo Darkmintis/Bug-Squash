@@ -1,106 +1,405 @@
-/// The Bug Squash simulation. Blood owns all state; JavaScript only draws the buffer it fills.
-/// This is the pipeline prototype: 200 dots crawl toward the middle of a square field.
+/// The Bug Squash rules. Blood owns all game state; JavaScript forwards pointer
+/// events and draws the buffer that `write` fills. One tick is 1/60 s.
 namespace bugsquash
 
-pub const DOTS: u64 = 200
-/// `f32` values per dot in the draw buffer: x, y, radius.
-pub const STRIDE: u64 = 3
-/// Side of the square play field, in world units.
-pub const FIELD: f32 = 1000.0
-/// A dot closer than this to the middle has arrived.
-pub const HOME_RADIUS: f32 = 40.0
+pub const BUG_RADIUS: f32 = 34.0
+pub const SERVER_RADIUS: f32 = 80.0
+/// How far outside a bug a finger still hits it.
+pub const TOUCH_SLOP: f32 = 30.0
+pub const MAX_HEALTH: u32 = 10
+pub const MAX_BUGS: u64 = 150
+pub const MAX_EVENTS: u64 = 64
+pub const MAX_STROKES: u64 = 5
+/// How far one swipe cuts before the finger has to lift.
+pub const BLADE: f32 = 900.0
+/// Ticks a combo survives without another squash.
+pub const COMBO_TICKS: u32 = 90
+pub const MAX_MULTIPLIER: u32 = 8
+
+/// Layout of the buffer `write` fills: header, then bugs, then events.
+pub const HEADER: u64 = 9
+pub const BUG_STRIDE: u64 = 5
+pub const EVENT_STRIDE: u64 = 4
+pub const SQUASH: f32 = 1.0
+pub const BITE: f32 = 2.0
 
 @derive(Copy)
-pub struct Dot {
+pub struct Bug {
     x: f32
     y: f32
+    /// Unit vector the bug is facing.
+    hx: f32
+    hy: f32
     speed: f32
     phase: f32
 }
 
+/// One finger or mouse button that is held down.
+@derive(Copy)
+pub struct Stroke {
+    id: u32
+    x: f32
+    y: f32
+    blade: f32
+    hits: u32
+}
+
+/// Something that happened, for the page to show.
+@derive(Copy)
+pub struct Event {
+    kind: f32
+    x: f32
+    y: f32
+    value: f32
+}
+
 pub struct World {
     rng: std.rand.Rng
-    dots: Vec<Dot>
+    width: f32
+    height: f32
+    ticks: u64
+    /// Ticks until the next bug spawns.
+    wait: u64
+    health: u32
+    score: u64
+    squashed: u64
+    combo: u32
+    combo_left: u32
+    bugs: Vec<Bug>
+    strokes: Vec<Stroke>
+    events: Vec<Event>
 }
 
-/// A dot on a random edge of the field.
-pub fn spawn(mut rng: std.rand.Rng) -> Dot {
-    let along = rng.range_f32(0.0, FIELD)
-    let side = rng.below(4)
-    let x: f32 = if side == 0 { 0.0 } else if side == 1 { FIELD } else { along }
-    let y: f32 = if side == 2 { 0.0 } else if side == 3 { FIELD } else { along }
-    let speed = rng.range_f32(1.0, 3.0)
-    let phase = rng.range_f32(0.0, 6.28)
-    Dot { x, y, speed, phase }
-}
-
-/// A new world with its dots already part of the way in, so they do not arrive in one wave.
-pub fn new_world(seed: u64) -> World {
-    let rng = std.rand.seeded(seed)
-    let dots: Vec<Dot> = Vec.with_capacity(DOTS)
-    for _ in 0..DOTS {
-        let dot = spawn(mut rng)
-        let travelled = rng.range_f32(0.0, 0.85)
-        dot.x += (FIELD * 0.5 - dot.x) * travelled
-        dot.y += (FIELD * 0.5 - dot.y) * travelled
-        dots.push(dot)
+pub fn new_world(seed: u64, width: f32, height: f32) -> World {
+    World {
+        rng: std.rand.seeded(seed),
+        width,
+        height,
+        ticks: 0,
+        wait: 30,
+        health: MAX_HEALTH,
+        score: 0,
+        squashed: 0,
+        combo: 0,
+        combo_left: 0,
+        bugs: [],
+        strokes: [],
+        events: [],
     }
-    World { rng, dots }
 }
 
-/// Advances one fixed tick of 1/60 s. Dots sway toward the middle and respawn on arrival.
+pub fn is_over(w: World) -> bool { w.health == 0 }
+
+// ── Difficulty ──────────────────────────────────────────────────────────────
+
+/// Ticks between spawns: 1.25 s at first, then ever shorter.
+pub fn spawn_gap(ticks: u64) -> u64 {
+    std.num.max(135000 / (1800 + ticks), 8)
+}
+
+/// Ticks a bug takes to walk from the edge to the server. It does not depend on
+/// the screen's shape, so every phone gives the same time to react.
+pub fn travel_ticks(ticks: u64) -> u64 {
+    std.num.max(2052000 / (5400 + ticks), 100)
+}
+
+pub fn multiplier(combo: u32) -> u32 {
+    std.num.min(1 + combo / 5, MAX_MULTIPLIER)
+}
+
+// ── Time ────────────────────────────────────────────────────────────────────
+
+/// A new bug just outside a random point of the screen's edge.
+pub fn spawn(mut w: World) {
+    if w.bugs.len() >= MAX_BUGS { return }
+    let margin = BUG_RADIUS
+    let wide = w.width + margin * 2.0
+    let tall = w.height + margin * 2.0
+    let along = w.rng.range_f32(0.0, (wide + tall) * 2.0)
+    let (x, y) = if along < wide {
+        (along - margin, 0.0 - margin)
+    } else if along < wide * 2.0 {
+        (along - wide - margin, w.height + margin)
+    } else if along < wide * 2.0 + tall {
+        (0.0 - margin, along - wide * 2.0 - margin)
+    } else {
+        (w.width + margin, along - wide * 2.0 - tall - margin)
+    }
+    let dx = w.width * 0.5 - x
+    let dy = w.height * 0.5 - y
+    let dist = std.f32.hypot(dx, dy)
+    let pace = w.rng.range_f32(0.85, 1.15)
+    let speed = (dist - SERVER_RADIUS) / travel_ticks(w.ticks).to_f32() * pace
+    let phase = w.rng.range_f32(0.0, 6.28)
+    w.bugs.push(Bug { x, y, hx: dx / dist, hy: dy / dist, speed, phase })
+}
+
+/// Advances one tick. Nothing moves once the run is over.
 pub fn step(mut w: World) {
-    let mid = FIELD * 0.5
-    for i in 0..w.dots.len() {
-        let dot = w.dots[i]
-        let dx = mid - dot.x
-        let dy = mid - dot.y
-        let dist = std.f32.sqrt(dx * dx + dy * dy)
-        if dist < HOME_RADIUS {
-            w.dots[i] = spawn(mut w.rng)
+    if is_over(w) { return }
+    w.ticks += 1
+    if w.combo_left > 0 {
+        w.combo_left -= 1
+        if w.combo_left == 0 { w.combo = 0 }
+    }
+    if w.wait > 0 { w.wait -= 1 }
+    if w.wait == 0 {
+        spawn(mut w)
+        w.wait = spawn_gap(w.ticks)
+    }
+    crawl(mut w)
+}
+
+/// Moves every bug. One that reaches the server bites it and is gone.
+fn crawl(mut w: World) {
+    let cx = w.width * 0.5
+    let cy = w.height * 0.5
+    let kept: u64 = 0
+    for i in 0..w.bugs.len() {
+        let bug = w.bugs[i]
+        let dx = cx - bug.x
+        let dy = cy - bug.y
+        let dist = std.f32.hypot(dx, dy)
+        if dist <= SERVER_RADIUS {
+            bite(mut w, bug.x, bug.y)
         } else {
-            let sway = std.f32.sin(dot.phase) * 0.8
+            let sway = std.f32.sin(bug.phase) * 0.7
             let ux = dx / dist
             let uy = dy / dist
-            dot.x += (ux - uy * sway) * dot.speed
-            dot.y += (uy + ux * sway) * dot.speed
-            dot.phase += 0.15
-            w.dots[i] = dot
+            let vx = ux - uy * sway
+            let vy = uy + ux * sway
+            let length = std.f32.hypot(vx, vy)
+            bug.hx = vx / length
+            bug.hy = vy / length
+            bug.x += vx * bug.speed
+            bug.y += vy * bug.speed
+            bug.phase += 0.12
+            w.bugs[kept] = bug
+            kept += 1
         }
     }
+    w.bugs.truncate(kept)
 }
 
-/// Writes `x, y, radius` for each dot into `out` and returns how many dots fit.
-pub fn draw(w: World, mut out: [f32]) -> u64 {
-    let n = std.num.min(w.dots.len(), out.len() / STRIDE)
-    for i in 0..n {
-        let dot = w.dots[i]
-        out[i * STRIDE] = dot.x
-        out[i * STRIDE + 1] = dot.y
-        out[i * STRIDE + 2] = 3.0 + dot.speed * 2.0
+fn bite(mut w: World, x: f32, y: f32) {
+    if w.health == 0 { return }
+    w.health -= 1
+    w.combo = 0
+    w.combo_left = 0
+    record(mut w, Event { kind: BITE, x, y, value: 0.0 })
+}
+
+fn record(mut w: World, event: Event) {
+    if w.events.len() < MAX_EVENTS { w.events.push(event) }
+}
+
+// ── Input ───────────────────────────────────────────────────────────────────
+
+/// A finger touches down, which squashes whatever is under it.
+pub fn press(mut w: World, id: u32, x: f32, y: f32) {
+    forget(mut w, id)
+    if is_over(w) || w.strokes.len() >= MAX_STROKES { return }
+    let hits = cut(mut w, x, y, x, y)
+    w.strokes.push(Stroke { id, x, y, blade: BLADE, hits })
+}
+
+/// A held finger moves, slashing along the way while its blade lasts.
+/// Returns the percentage of blade left.
+pub fn drag(mut w: World, id: u32, x: f32, y: f32) -> u32 {
+    if is_over(w) { return 0 }
+    for i in 0..w.strokes.len() {
+        let stroke = w.strokes[i]
+        if stroke.id == id {
+            let length = std.f32.hypot(x - stroke.x, y - stroke.y)
+            if stroke.blade > 0.0 && length > 0.0 {
+                let share: f32 = if length > stroke.blade { stroke.blade / length } else { 1.0 }
+                let ex = stroke.x + (x - stroke.x) * share
+                let ey = stroke.y + (y - stroke.y) * share
+                stroke.hits += cut(mut w, stroke.x, stroke.y, ex, ey)
+                stroke.blade = if length < stroke.blade { stroke.blade - length } else { 0.0 }
+            }
+            stroke.x = x
+            stroke.y = y
+            w.strokes[i] = stroke
+            return (stroke.blade / BLADE * 100.0).to_u32()
+        }
     }
-    n
+    0
+}
+
+/// A finger lifts. A stroke that hit nothing breaks the combo, so wild tapping
+/// does not pay.
+pub fn release(mut w: World, id: u32) {
+    for i in 0..w.strokes.len() {
+        let stroke = w.strokes[i]
+        if stroke.id == id && stroke.hits == 0 && !is_over(w) {
+            w.combo = 0
+            w.combo_left = 0
+        }
+    }
+    forget(mut w, id)
+}
+
+fn forget(mut w: World, id: u32) {
+    let kept: u64 = 0
+    for i in 0..w.strokes.len() {
+        let stroke = w.strokes[i]
+        if stroke.id != id {
+            w.strokes[kept] = stroke
+            kept += 1
+        }
+    }
+    w.strokes.truncate(kept)
+}
+
+/// Squashes every bug within reach of the segment and returns how many.
+pub fn cut(mut w: World, ax: f32, ay: f32, bx: f32, by: f32) -> u32 {
+    let reach = BUG_RADIUS + TOUCH_SLOP
+    let kept: u64 = 0
+    let hits: u32 = 0
+    for i in 0..w.bugs.len() {
+        let bug = w.bugs[i]
+        if segment_distance(bug.x, bug.y, ax, ay, bx, by) <= reach {
+            squash(mut w, bug.x, bug.y)
+            hits += 1
+        } else {
+            w.bugs[kept] = bug
+            kept += 1
+        }
+    }
+    w.bugs.truncate(kept)
+    hits
+}
+
+/// Distance from the point `p` to the segment from `a` to `b`.
+pub fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let dx = bx - ax
+    let dy = by - ay
+    let len2 = dx * dx + dy * dy
+    let t: f32 = if len2 > 0.0 { ((px - ax) * dx + (py - ay) * dy) / len2 } else { 0.0 }
+    let clamped: f32 = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    std.f32.hypot(px - (ax + dx * clamped), py - (ay + dy * clamped))
+}
+
+fn squash(mut w: World, x: f32, y: f32) {
+    w.combo += 1
+    w.combo_left = COMBO_TICKS
+    w.squashed += 1
+    let points = 10 * multiplier(w.combo)
+    w.score += points.to_u64()
+    record(mut w, Event { kind: SQUASH, x, y, value: points.to_f32() })
+}
+
+// ── Screen and output ───────────────────────────────────────────────────────
+
+/// The screen changed shape: keep the bugs where they were around the server.
+pub fn resize(mut w: World, width: f32, height: f32) {
+    let shift_x = (width - w.width) * 0.5
+    let shift_y = (height - w.height) * 0.5
+    for i in 0..w.bugs.len() {
+        let bug = w.bugs[i]
+        bug.x += shift_x
+        bug.y += shift_y
+        w.bugs[i] = bug
+    }
+    w.strokes.clear()
+    w.width = width
+    w.height = height
+}
+
+/// Writes the header, the bugs and the waiting events into `out`, and returns the
+/// number of `f32`s written. The events are then forgotten.
+pub fn write(mut w: World, mut out: [f32]) -> u64 {
+    if out.len() < HEADER { return 0 }
+    let bugs = std.num.min(w.bugs.len(), (out.len() - HEADER) / BUG_STRIDE)
+    let first_event = HEADER + bugs * BUG_STRIDE
+    let events = std.num.min(w.events.len(), (out.len() - first_event) / EVENT_STRIDE)
+    out[0] = w.health.to_f32()
+    out[1] = MAX_HEALTH.to_f32()
+    out[2] = w.score.to_f32()
+    out[3] = w.combo.to_f32()
+    out[4] = multiplier(w.combo).to_f32()
+    out[5] = w.squashed.to_f32()
+    out[6] = (w.ticks / 60).to_f32()
+    out[7] = bugs.to_f32()
+    out[8] = events.to_f32()
+    for i in 0..bugs {
+        let bug = w.bugs[i]
+        let at = HEADER + i * BUG_STRIDE
+        out[at] = bug.x
+        out[at + 1] = bug.y
+        out[at + 2] = bug.hx
+        out[at + 3] = bug.hy
+        out[at + 4] = bug.phase
+    }
+    for i in 0..events {
+        let event = w.events[i]
+        let at = first_event + i * EVENT_STRIDE
+        out[at] = event.kind
+        out[at + 1] = event.x
+        out[at + 2] = event.y
+        out[at + 3] = event.value
+    }
+    w.events.clear()
+    first_event + events * EVENT_STRIDE
 }
 
 // ── WebAssembly exports (slices cross as pointer + length) ──────────────────
+// Each takes the world out of its box and puts it back, because a
+// `try_with_box_mut` closure may not write into the caller's buffers.
 
 /// Creates a world and returns its handle, or 0 if there is no room for one.
 @export("g_new")
-pub fn exported_new(seed: u64) -> u64 {
-    match std.hot.try_box_new(new_world(seed)) {
+pub fn exported_new(seed: u64, width: f32, height: f32) -> u64 {
+    match std.hot.try_box_new(new_world(seed, width, height)) {
         .Ok(handle) => handle,
         .Err(_) => 0,
     }
 }
 
-/// Runs `ticks` fixed steps, fills `out` and returns the number of dots written.
-/// The world is taken out of its box and put back, because a `try_with_box_mut`
-/// closure may not write into `out`.
+/// Starts a new run on the same screen.
+@export("g_reset")
+pub fn exported_reset(handle: u64, seed: u64) {
+    let .Some(w) = std.hot.try_box_take<World>(handle) else { return }
+    let fresh = new_world(seed, w.width, w.height)
+    let _ = std.hot.try_box_put<World>(handle, move fresh)
+}
+
+@export("g_resize")
+pub fn exported_resize(handle: u64, width: f32, height: f32) {
+    let .Some(w) = std.hot.try_box_take<World>(handle) else { return }
+    resize(mut w, width, height)
+    let _ = std.hot.try_box_put<World>(handle, move w)
+}
+
+@export("g_down")
+pub fn exported_down(handle: u64, id: u32, x: f32, y: f32) {
+    let .Some(w) = std.hot.try_box_take<World>(handle) else { return }
+    press(mut w, id, x, y)
+    let _ = std.hot.try_box_put<World>(handle, move w)
+}
+
+@export("g_move")
+pub fn exported_move(handle: u64, id: u32, x: f32, y: f32) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(handle) else { return 0 }
+    let left = drag(mut w, id, x, y)
+    let _ = std.hot.try_box_put<World>(handle, move w)
+    left
+}
+
+@export("g_up")
+pub fn exported_up(handle: u64, id: u32) {
+    let .Some(w) = std.hot.try_box_take<World>(handle) else { return }
+    release(mut w, id)
+    let _ = std.hot.try_box_put<World>(handle, move w)
+}
+
+/// Runs `ticks` steps, fills `out` and returns the number of `f32`s written.
 @export("g_frame")
 pub fn exported_frame(handle: u64, ticks: u32, mut out: [f32]) -> u32 {
     let .Some(w) = std.hot.try_box_take<World>(handle) else { return 0 }
     for _ in 0..ticks { step(mut w) }
-    let written = draw(w, mut out)
+    let written = write(mut w, mut out)
     let _ = std.hot.try_box_put<World>(handle, move w)
     written.to_u32()
 }
