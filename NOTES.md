@@ -47,16 +47,21 @@ blood build <namespace>.root --target wasm32-unknown-unknown --emit cdylib --rel
 - Treat a trap as fatal and make a new wasm instance.
 - The module needs no imports, so it loads with `WebAssembly.instantiate(bytes, {})`.
 
-### Proposed bridge: no JSON per frame
+### The bridge: no JSON per frame
 
-The Battleship game passes its whole state as JSON on every action. That suits a turn-based game, not hundreds of bugs at 60 fps. Instead:
+The Battleship game passes its whole state as JSON on every action. That suits a turn-based game, not hundreds of bugs at 60 fps. The prototype does this instead:
 
-1. Blood keeps the game state in a `std.hot` box and hands JS a `u64` handle. `std/hot.blood` says this works on `wasm32`.
+1. Blood keeps the state in a `std.hot` box and hands JS a `u64` handle.
 2. JS allocates one draw buffer at startup.
-3. Each fixed tick, JS calls `g_step(handle, input..., draw)`. Blood updates the game and writes flat `f32` records (kind, x, y, angle, size) and sound events into the buffer.
-4. JS reads the buffer through a `Float32Array` view and draws it. No copying, no parsing.
+3. Each animation frame, JS calls `g_frame(handle, ticks, buffer, length)`. Blood runs that many fixed 1/60 s ticks and writes flat `f32` records into the buffer.
+4. JS reads the buffer through a `Float32Array` view and draws it. No parsing.
 
-Sounds can be synthesized with WebAudio, so there are no audio files or licences to track.
+Input and sound events will use the same kind of buffers. Sounds can be synthesized with WebAudio, so there are no audio files or licences to track.
+
+Two things learned from the compiler:
+
+- A `std.hot.try_with_box_mut` closure may not write into the caller's variables (`block_expand` refusal). Exports use `try_box_take` and `try_box_put` instead.
+- A slice length is an element count, not bytes.
 
 ## Bloodshot (for the intro and trailer)
 
@@ -82,14 +87,19 @@ For the trailer's "real gameplay", screen-record the browser game and cut it wit
 |---|---|
 | Blood is pre-alpha, with no compatibility promise and several releases a week | Pin 0.0.23 and upgrade only on purpose |
 | Its ownership checker has known gaps | Cover game logic with `blood test` |
-| Per-frame speed in wasm is unmeasured | Measure on a phone before building the game |
+| Per-frame speed is measured only on a desktop CPU | Test on a real phone before building the game |
 | Wasm stack size in 0.0.23 is unconfirmed, and the flag to change it arrived in 0.0.27 | Keep large arrays off the stack |
 | The build uses wasm SIMD, which very old browsers lack | `BLOOD_CPU=-mno-simd128` if a test phone fails |
 | Building from WSL on a Windows drive may be slow | Move the checkout into WSL if it hurts |
 | Bloodshot does not run on Ubuntu 24.04 as it ships | See the routes above |
 
-## To verify in the prototype
+## Prototype results (200 dots)
 
-- `std.hot` and `mut [f32]` exports work on `wasm32` with 0.0.23.
-- Whether a slice length is counted in elements.
-- Frame time with 200 dots on a real phone.
+| Measure | Result |
+|---|---|
+| `game.wasm` size | about 20 KB, no host imports |
+| Blood time per frame, in Node | about 11 µs |
+| Headless Chrome, desktop | 60 fps |
+| Headless Chrome, phone-sized screen with the CPU slowed 4x | 60 fps |
+
+The last row is an emulation. A real phone has not been tested yet.
