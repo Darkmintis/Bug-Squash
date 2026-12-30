@@ -59,7 +59,7 @@ let splats = [];
 let popups = [];
 let glitches = [];
 let seen = new Set(); // kinds already introduced this run
-let newsTimer = 0;
+let newsUntil = 0;
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const trails = new Map(); // pointer id -> recent points
 let bittenAt = -1e9;
@@ -486,8 +486,7 @@ function popup(x, y, text, now, color = "#ffd166", size = 40, life = 700) {
 function announce(text) {
   $("news").textContent = text;
   $("news").hidden = false;
-  clearTimeout(newsTimer);
-  newsTimer = setTimeout(() => ($("news").hidden = true), 3200);
+  newsUntil = performance.now() + 3200; // game time, so a filmed run shows it too
 }
 
 /** Explain each new kind the first time it comes into view. */
@@ -688,6 +687,7 @@ async function boot() {
     lastMultiplier = multiplier;
     updateHud(health, maxHealth, score, multiplier);
     if (mode === "playing") spotNewKinds(view, bugs);
+    if (now > newsUntil) $("news").hidden = true;
     if (mode === "playing" && health === 0) gameOver(score, squashed, seconds);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
