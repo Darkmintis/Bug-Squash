@@ -1,10 +1,11 @@
-// Load site/game.wasm the way the page does and check that it works.
+// Load site/game.wasm the way the page does and play it a little.
 //   node scripts/smoke.mjs
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const DOTS = 200;
-const STRIDE = 3;
+const HEADER = 9;
+const BUG_STRIDE = 5;
+const CAPACITY = 1100;
 
 const bytes = await readFile(new URL("../site/game.wasm", import.meta.url));
 assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(bytes)), [], "no host imports");
@@ -13,29 +14,61 @@ const { instance } = await WebAssembly.instantiate(bytes, {});
 const wasm = instance.exports;
 wasm.__wasm_call_ctors?.();
 
-const ptr = wasm.blood_alloc(DOTS * STRIDE * 4, 16) >>> 0;
-assert.notEqual(ptr, 0, "blood_alloc failed");
-const world = wasm.g_new(42n);
+const buffer = wasm.blood_alloc(CAPACITY * 4, 16) >>> 0;
+assert.notEqual(buffer, 0, "blood_alloc failed");
+const world = wasm.g_new(42n, 1000, 2000);
 assert.notEqual(world, 0n, "g_new failed");
 
-const frame = () => new Float32Array(wasm.memory.buffer, ptr, DOTS * STRIDE).slice();
+function frame(ticks) {
+  const written = wasm.g_frame(world, ticks, buffer, CAPACITY) >>> 0;
+  const view = new Float32Array(wasm.memory.buffer, buffer, written).slice();
+  const [health, maxHealth, score, combo, multiplier, squashed, seconds, bugs, events] = view;
+  return { view, health, maxHealth, score, combo, multiplier, squashed, seconds, bugs, events };
+}
 
-// The slice length is an element count, and a short buffer is respected.
-assert.equal(wasm.g_frame(world, 0, ptr, DOTS * STRIDE), DOTS);
-assert.equal(wasm.g_frame(world, 0, ptr, 10), 3);
+function tapFirstBug(state) {
+  wasm.g_down(world, 1, state.view[HEADER], state.view[HEADER + 1]);
+  wasm.g_up(world, 1);
+}
 
-assert.equal(wasm.g_frame(world, 0, ptr, DOTS * STRIDE), DOTS);
-const before = frame();
-assert.equal(wasm.g_frame(world, 1, ptr, DOTS * STRIDE), DOTS);
-const after = frame();
-assert.notDeepEqual(after, before, "dots moved");
-assert.ok(after.every((v) => v >= 0 && v <= 1000), "values inside the field");
+let state = frame(60);
+assert.equal(state.health, state.maxHealth);
+assert.ok(state.bugs >= 1, "a bug spawned");
 
-const FRAMES = 20000;
-const start = performance.now();
-for (let i = 0; i < FRAMES; i++) wasm.g_frame(world, 1, ptr, DOTS * STRIDE);
-const microseconds = ((performance.now() - start) * 1000) / FRAMES;
+tapFirstBug(state);
+state = frame(0);
+assert.equal(state.squashed, 1, "a tap squashes");
+assert.equal(state.score, 10);
+assert.equal(state.events, 1, "the squash is reported");
+assert.equal(frame(0).events, 0, "and only once");
 
-assert.equal(wasm.g_frame(0n, 1, ptr, DOTS * STRIDE), 0, "a bad handle writes nothing");
+wasm.g_down(world, 2, 0, 0);
+assert.ok(wasm.g_move(world, 2, 300, 0) < 100, "a swipe uses up blade");
+wasm.g_up(world, 2);
 
-console.log(`ok: ${bytes.length} byte module, ${microseconds.toFixed(1)} us per frame for ${DOTS} dots`);
+wasm.g_resize(world, 2000, 1000);
+for (let i = 0; i < 60; i++) state = frame(60);
+assert.equal(state.health, 0, "an idle run ends");
+
+wasm.g_reset(world, 43n);
+state = frame(0);
+assert.equal(state.health, state.maxHealth, "restart restores health");
+assert.equal(state.score, 0);
+assert.equal(state.bugs, 0);
+
+// Speed with a crowded screen: play by tapping now and then.
+const FRAMES = 6000;
+let busiest = 0;
+const started = performance.now();
+for (let i = 0; i < FRAMES; i++) {
+  state = frame(1);
+  busiest = Math.max(busiest, state.bugs);
+  if (i % 30 === 0 && state.bugs) tapFirstBug(state);
+  if (state.health === 0) wasm.g_reset(world, BigInt(i));
+}
+const microseconds = ((performance.now() - started) * 1000) / FRAMES;
+
+assert.equal(wasm.g_frame(0n, 1, buffer, CAPACITY), 0, "a bad handle writes nothing");
+assert.ok(HEADER + 150 * BUG_STRIDE + 64 * 4 <= CAPACITY, "the buffer holds a full screen");
+
+console.log(`ok: ${bytes.length} byte module, ${microseconds.toFixed(1)} us per frame, up to ${busiest} bugs`);
