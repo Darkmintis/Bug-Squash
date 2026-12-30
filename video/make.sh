@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Make both videos: film the game, render the Bloodshot films, compress them.
-#   bash video/make.sh        writes site/intro.mp4 and video/trailer.mp4
+# Make the videos: film the game, render the Bloodshot films, compress them.
+#   bash video/make.sh        writes site/intro.mp4, video/trailer.mp4
+#                             and docs/media/gameplay.gif (for the README)
 # Needs Docker, Node 22+, Chrome and ffmpeg. Build the game first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,4 +19,8 @@ ffmpeg -y -loglevel error -i video/out/bugsquash_intro.mp4 -an -vf scale=720:720
   -c:v libx264 -preset veryslow -crf 26 -pix_fmt yuv420p -movflags +faststart site/intro.mp4
 ffmpeg -y -loglevel error -i video/out/bugsquash_trailer.mp4 \
   -c:v libx264 -preset slow -crf 22 -pix_fmt yuv420p -af volume=5dB -c:a aac -b:a 128k -movflags +faststart video/trailer.mp4
-ls -l site/intro.mp4 video/trailer.mp4
+# A silent loop for the README: the race condition, then the Heisenbug.
+ffmpeg -y -loglevel error -ss 0.3 -t 8 -i video/out/gameplay.mp4 -filter_complex \
+  "fps=15,scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" \
+  docs/media/gameplay.gif
+ls -l site/intro.mp4 video/trailer.mp4 docs/media/gameplay.gif
