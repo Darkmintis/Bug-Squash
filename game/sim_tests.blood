@@ -1,0 +1,40 @@
+namespace bugsquash
+
+test "a new world has every dot on the field" {
+    let w = new_world(1)
+    assert w.dots.len() == DOTS
+    for dot in w.dots {
+        assert dot.x >= 0.0 && dot.x <= FIELD
+        assert dot.y >= 0.0 && dot.y <= FIELD
+    }
+}
+
+test "dots stay on the field for a three minute run" {
+    let w = new_world(2)
+    for _ in 0..10800 {
+        step(mut w)
+        for dot in w.dots {
+            assert dot.x >= 0.0 && dot.x <= FIELD
+            assert dot.y >= 0.0 && dot.y <= FIELD
+        }
+    }
+}
+
+test "the same seed gives the same run" {
+    let a = new_world(7)
+    let b = new_world(7)
+    for _ in 0..600 {
+        step(mut a)
+        step(mut b)
+    }
+    for i in 0..DOTS {
+        assert a.dots[i].x == b.dots[i].x
+        assert a.dots[i].y == b.dots[i].y
+    }
+}
+
+test "draw writes only as many dots as fit" {
+    let w = new_world(3)
+    let out: Vec<f32> = Vec.filled(10, 0.0)
+    assert draw(w, mut out) == 3
+}

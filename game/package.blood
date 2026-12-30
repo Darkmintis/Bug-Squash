@@ -1,0 +1,10 @@
+/// Bug Squash simulation, compiled to WebAssembly for the browser.
+Package {
+    name: "bug-squash"
+    src: "."
+    entry: "bugsquash.root"
+    toolchain: "0.0.23"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["g_*"] }
+}

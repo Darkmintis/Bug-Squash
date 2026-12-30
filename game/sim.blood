@@ -1,0 +1,112 @@
+/// The Bug Squash simulation. Blood owns all state; JavaScript only draws the buffer it fills.
+/// This is the pipeline prototype: 200 dots crawl toward the middle of a square field.
+namespace bugsquash
+
+pub const DOTS: u64 = 200
+/// `f32` values per dot in the draw buffer: x, y, radius.
+pub const STRIDE: u64 = 3
+/// Side of the square play field, in world units.
+pub const FIELD: f32 = 1000.0
+/// A dot closer than this to the middle has arrived.
+pub const HOME_RADIUS: f32 = 40.0
+
+@derive(Copy)
+pub struct Dot {
+    x: f32
+    y: f32
+    speed: f32
+    phase: f32
+}
+
+pub struct World {
+    rng: std.rand.Rng
+    dots: Vec<Dot>
+}
+
+/// A dot on a random edge of the field.
+pub fn spawn(mut rng: std.rand.Rng) -> Dot {
+    let along = rng.range_f32(0.0, FIELD)
+    let side = rng.below(4)
+    let x: f32 = if side == 0 { 0.0 } else if side == 1 { FIELD } else { along }
+    let y: f32 = if side == 2 { 0.0 } else if side == 3 { FIELD } else { along }
+    let speed = rng.range_f32(1.0, 3.0)
+    let phase = rng.range_f32(0.0, 6.28)
+    Dot { x, y, speed, phase }
+}
+
+/// A new world with its dots already part of the way in, so they do not arrive in one wave.
+pub fn new_world(seed: u64) -> World {
+    let rng = std.rand.seeded(seed)
+    let dots: Vec<Dot> = Vec.with_capacity(DOTS)
+    for _ in 0..DOTS {
+        let dot = spawn(mut rng)
+        let travelled = rng.range_f32(0.0, 0.85)
+        dot.x += (FIELD * 0.5 - dot.x) * travelled
+        dot.y += (FIELD * 0.5 - dot.y) * travelled
+        dots.push(dot)
+    }
+    World { rng, dots }
+}
+
+/// Advances one fixed tick of 1/60 s. Dots sway toward the middle and respawn on arrival.
+pub fn step(mut w: World) {
+    let mid = FIELD * 0.5
+    for i in 0..w.dots.len() {
+        let dot = w.dots[i]
+        let dx = mid - dot.x
+        let dy = mid - dot.y
+        let dist = std.f32.sqrt(dx * dx + dy * dy)
+        if dist < HOME_RADIUS {
+            w.dots[i] = spawn(mut w.rng)
+        } else {
+            let sway = std.f32.sin(dot.phase) * 0.8
+            let ux = dx / dist
+            let uy = dy / dist
+            dot.x += (ux - uy * sway) * dot.speed
+            dot.y += (uy + ux * sway) * dot.speed
+            dot.phase += 0.15
+            w.dots[i] = dot
+        }
+    }
+}
+
+/// Writes `x, y, radius` for each dot into `out` and returns how many dots fit.
+pub fn draw(w: World, mut out: [f32]) -> u64 {
+    let n = std.num.min(w.dots.len(), out.len() / STRIDE)
+    for i in 0..n {
+        let dot = w.dots[i]
+        out[i * STRIDE] = dot.x
+        out[i * STRIDE + 1] = dot.y
+        out[i * STRIDE + 2] = 3.0 + dot.speed * 2.0
+    }
+    n
+}
+
+// ── WebAssembly exports (slices cross as pointer + length) ──────────────────
+
+/// Creates a world and returns its handle, or 0 if there is no room for one.
+@export("g_new")
+pub fn exported_new(seed: u64) -> u64 {
+    match std.hot.try_box_new(new_world(seed)) {
+        .Ok(handle) => handle,
+        .Err(_) => 0,
+    }
+}
+
+/// Runs `ticks` fixed steps, fills `out` and returns the number of dots written.
+/// The world is taken out of its box and put back, because a `try_with_box_mut`
+/// closure may not write into `out`.
+@export("g_frame")
+pub fn exported_frame(handle: u64, ticks: u32, mut out: [f32]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(handle) else { return 0 }
+    for _ in 0..ticks { step(mut w) }
+    let written = draw(w, mut out)
+    let _ = std.hot.try_box_put<World>(handle, move w)
+    written.to_u32()
+}
+
+/// The root of the WebAssembly library.
+@export("g_root")
+pub fn root(flag: u32) -> u32 {
+    flag
+}
