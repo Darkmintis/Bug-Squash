@@ -68,6 +68,14 @@ for (let i = 0; i < FRAMES; i++) {
 }
 const microseconds = ((performance.now() - started) * 1000) / FRAMES;
 
+const samples = wasm.blood_alloc(30000 * 4, 16) >>> 0;
+for (let kind = 0; kind < 5; kind++) {
+  const length = wasm.g_sound(kind, 22050, samples, 30000) >>> 0;
+  const clip = new Float32Array(wasm.memory.buffer, samples, length);
+  assert.ok(length > 3000 && clip.some((v) => Math.abs(v) > 0.2), `sound ${kind} is audible`);
+  assert.ok(clip.every((v) => v >= -1 && v <= 1), `sound ${kind} stays in range`);
+}
+
 assert.equal(wasm.g_frame(0n, 1, buffer, CAPACITY), 0, "a bad handle writes nothing");
 assert.ok(HEADER + 150 * BUG_STRIDE + 64 * 4 <= CAPACITY, "the buffer holds a full screen");
 

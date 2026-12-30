@@ -1,6 +1,7 @@
 // Browser host: it forwards pointer events to Blood and draws what Blood writes.
-// Every rule and all game state live in game/sim.blood. What is kept here is only
-// for show (splats, trails) plus the best score.
+// Every rule and all game state live in game/sim.blood, and the sounds are made in
+// game/sound.blood. What is kept here is only for show (splats, trails) plus the
+// best score and the mute setting.
 
 const TICK_MS = 1000 / 60;
 const MAX_TICKS = 5; // after a long stall, slow down instead of catching up
@@ -15,7 +16,13 @@ const EVENT_STRIDE = 4;
 const SQUASH = 1;
 const CAPACITY = 1100; // floats: header, 150 bugs and 64 events fit
 
+// Must match game/sound.blood.
+const SOUND = { squash: 0, bite: 1, combo: 2, start: 3, over: 4 };
+const SOUND_RATE = 22050;
+const SOUND_CAPACITY = 30000; // floats: the longest sound fits
+
 const BEST_KEY = "bug-squash-best";
+const MUTE_KEY = "bug-squash-muted";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("field");
@@ -33,6 +40,10 @@ const trails = new Map(); // pointer id -> recent points
 let bittenAt = -1e9;
 let best = loadBest();
 let shown = "";
+let audio = null; // made on the first tap: browsers allow no sound before it
+let clips = [];
+let muted = loadMuted();
+let lastMultiplier = 1;
 
 function loadBest() {
   try {
@@ -48,6 +59,64 @@ function saveBest(score) {
   } catch {
     // private browsing: the best score lasts as long as the page
   }
+}
+
+// ── Sound ───────────────────────────────────────────────────────────────────
+
+function loadMuted() {
+  try {
+    return localStorage.getItem(MUTE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Call from a tap or click. Creates the audio once and asks Blood for the samples. */
+function unlockAudio() {
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!Context) return;
+  if (!audio) {
+    audio = new Context();
+    const at = wasm.blood_alloc(SOUND_CAPACITY * 4, 16) >>> 0;
+    if (!at) return;
+    clips = Object.values(SOUND).map((kind) => {
+      const length = wasm.g_sound(kind, SOUND_RATE, at, SOUND_CAPACITY) >>> 0;
+      const clip = audio.createBuffer(1, length, SOUND_RATE);
+      clip.getChannelData(0).set(new Float32Array(wasm.memory.buffer, at, length));
+      return clip;
+    });
+    wasm.blood_free(at, SOUND_CAPACITY * 4);
+    // keeps a screenful of splats from clipping
+    audio.limiter = audio.createDynamicsCompressor();
+    audio.limiter.connect(audio.destination);
+  }
+  if (audio.state === "suspended") audio.resume();
+}
+
+function play(kind, { rate = 1, delay = 0, volume = 1 } = {}) {
+  if (muted || !clips[kind]) return;
+  const source = audio.createBufferSource();
+  const gain = audio.createGain();
+  source.buffer = clips[kind];
+  source.playbackRate.value = rate;
+  gain.gain.value = volume;
+  source.connect(gain).connect(audio.limiter);
+  source.start(audio.currentTime + delay);
+}
+
+function toggleMute() {
+  muted = !muted;
+  try {
+    localStorage.setItem(MUTE_KEY, muted ? "1" : "0");
+  } catch {
+    // private browsing: the setting lasts as long as the page
+  }
+  showMute();
+}
+
+function showMute() {
+  $("mute").textContent = muted ? "Sound off" : "Sound on";
+  $("mute").setAttribute("aria-pressed", String(muted));
 }
 
 // ── Screen ──────────────────────────────────────────────────────────────────
@@ -230,6 +299,7 @@ function addSplat(x, y, now) {
 }
 
 function readEvents(view, bugs, count, now) {
+  let squashes = 0;
   for (let i = 0; i < count; i++) {
     const at = HEADER + bugs * BUG_STRIDE + i * EVENT_STRIDE;
     const x = view[at + 1];
@@ -238,9 +308,17 @@ function readEvents(view, bugs, count, now) {
       addSplat(x, y, now);
       popups.push({ x, y, text: `+${view[at + 3]}`, born: now });
       navigator.vibrate?.(12);
+      // A slash can squash many at once: space them out and stop at four.
+      // The pitch climbs with the combo (view[at + 3] is 10 x the multiplier).
+      if (squashes < 4) {
+        const rate = 1 + (view[at + 3] / 10 - 1) * 0.09 + (Math.random() - 0.5) * 0.12;
+        play(SOUND.squash, { rate, delay: squashes * 0.035 });
+      }
+      squashes += 1;
     } else {
       bittenAt = now;
       navigator.vibrate?.(60);
+      play(SOUND.bite);
     }
   }
 }
@@ -264,13 +342,18 @@ function start() {
   popups = [];
   trails.clear();
   bittenAt = -1e9;
+  lastMultiplier = 1;
+  unlockAudio();
+  play(SOUND.start, { volume: 0.7 });
   mode = "playing";
   $("overlay").hidden = true;
   $("hud").hidden = false;
+  $("mute").hidden = true; // bugs crawl there too; the M key still works
 }
 
 function gameOver(score, squashed, seconds) {
   mode = "over";
+  play(SOUND.over, { delay: 0.25 });
   const record = score > best;
   if (record) {
     best = score;
@@ -288,6 +371,7 @@ function gameOver(score, squashed, seconds) {
   setTimeout(() => {
     overlay.disabled = false;
     overlay.focus();
+    $("mute").hidden = false;
   }, 700);
 }
 
@@ -328,6 +412,11 @@ canvas.addEventListener("pointerup", lift);
 canvas.addEventListener("pointercancel", lift);
 window.addEventListener("contextmenu", (event) => event.preventDefault());
 $("overlay").addEventListener("click", start);
+$("mute").addEventListener("click", toggleMute);
+window.addEventListener("keydown", (event) => {
+  if (event.key.toLowerCase() === "m" && !event.repeat) toggleMute();
+});
+showMute();
 
 // ── Loop ────────────────────────────────────────────────────────────────────
 
@@ -367,6 +456,8 @@ async function boot() {
     const view = new Float32Array(wasm.memory.buffer, buffer, written);
     const [health, maxHealth, score, , multiplier, squashed, seconds, bugs, events] = view;
     readEvents(view, bugs, events, now);
+    if (multiplier > lastMultiplier) play(SOUND.combo, { delay: 0.08, rate: 1 + (multiplier - 2) * 0.07 });
+    lastMultiplier = multiplier;
     updateHud(health, maxHealth, score, multiplier);
     if (mode === "playing" && health === 0) gameOver(score, squashed, seconds);
 

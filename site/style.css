@@ -69,4 +69,20 @@ canvas {
 #go { margin-top: 8px; padding: 14px 32px; border-radius: 999px; background: #4ade80; color: #06210f; font-style: normal; font-weight: 700; font-size: 18px; }
 #overlay:disabled #go { opacity: 0.4; }
 
+#mute {
+  position: fixed;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 2; /* stays usable on top of the start and game over screens */
+  padding: 9px 14px;
+  border: 1px solid #2c4152;
+  border-radius: 999px;
+  background: #0f161d;
+  color: #9fb8ab;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+#mute[aria-pressed="true"] { color: #6f8a7c; text-decoration: line-through; }
+
 #stats { position: fixed; left: 12px; bottom: 8px; margin: 0; font-size: 12px; color: #6f8a7c; pointer-events: none; }
