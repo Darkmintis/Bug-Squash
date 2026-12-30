@@ -16,22 +16,83 @@ pub const BLADE: f32 = 900.0
 pub const COMBO_TICKS: u32 = 90
 pub const MAX_MULTIPLIER: u32 = 8
 
+/// The kinds of bug.
+pub const NORMAL: u32 = 0
+/// Grows, and takes more hits, the longer it lives.
+pub const LEAK: u32 = 1
+/// Blinks to another spot.
+pub const NULL_POINTER: u32 = 2
+/// Half of a linked pair: one swipe has to cross both.
+pub const RACE: u32 = 3
+/// The boss: dodges while it moves, and can be hurt when it stops.
+pub const HEISENBUG: u32 = 4
+
+/// The tick at which each new kind first appears, one at a time.
+pub const LEAK_FROM: u64 = 720
+pub const NULL_FROM: u64 = 1500
+pub const RACE_FROM: u64 = 2400
+/// Ticks between Heisenbugs; the first comes after this long.
+pub const BOSS_EVERY: u64 = 3600
+
+/// Ticks a memory leak takes to double in size. It needs one more hit a third
+/// and two thirds of the way there.
+pub const LEAK_GROWTH: u64 = 360
+pub const BOSS_HEALTH: u32 = 8
+/// Ticks a Heisenbug dashes, then ticks it stands still.
+pub const BOSS_MOVE: u32 = 84
+pub const BOSS_STILL: u32 = 66
+/// Health a Heisenbug takes when it arrives.
+pub const BOSS_BITE: u32 = 3
+/// How much nearer the server each of its stops is.
+const BOSS_STEP: f32 = 70.0
+/// Half the gap between the two halves of a race condition.
+const RACE_SPREAD: f32 = 110.0
+/// A null pointer stops blinking this close to the server.
+const BLINK_GUARD: f32 = 240.0
+/// Ticks of flicker before a blink.
+const BLINK_WARNING: u32 = 18
+
 /// Layout of the buffer `write` fills: header, then bugs, then events.
 pub const HEADER: u64 = 9
-pub const BUG_STRIDE: u64 = 5
-pub const EVENT_STRIDE: u64 = 4
+pub const BUG_STRIDE: u64 = 10
+pub const EVENT_STRIDE: u64 = 5
+
+/// What happened, for the page to show.
 pub const SQUASH: f32 = 1.0
 pub const BITE: f32 = 2.0
+pub const HURT: f32 = 3.0
+pub const NEEDS_BOTH: f32 = 4.0
+pub const DODGE: f32 = 5.0
+pub const BLINK: f32 = 6.0
+pub const BOSS_ARRIVES: f32 = 7.0
+pub const BOSS_DOWN: f32 = 8.0
 
 @derive(Copy)
 pub struct Bug {
+    kind: u32 = 0
     x: f32
     y: f32
     /// Unit vector the bug is facing.
-    hx: f32
-    hy: f32
-    speed: f32
-    phase: f32
+    hx: f32 = 1.0
+    hy: f32 = 0.0
+    speed: f32 = 0.0
+    phase: f32 = 0.0
+    /// Ticks alive.
+    age: u64 = 0
+    /// Hits it still takes.
+    hp: u32 = 1
+    /// The last stroke that touched it, so one swipe counts once.
+    struck: u32 = 0
+    /// The two halves of a race condition share a number.
+    pair: u32 = 0
+    /// Null pointer: ticks to the next blink. Heisenbug: ticks left to dash or stand.
+    timer: u32 = 0
+    /// Heisenbug: whether it is standing, and so can be hurt.
+    still: bool = false
+    /// Heisenbug: where it is dashing to, and how far that is from the server.
+    tx: f32 = 0.0
+    ty: f32 = 0.0
+    orbit: f32 = 0.0
 }
 
 /// One finger or mouse button that is held down.
@@ -41,7 +102,9 @@ pub struct Stroke {
     x: f32
     y: f32
     blade: f32
+    /// Bugs this stroke has touched.
     hits: u32
+    serial: u32
 }
 
 /// Something that happened, for the page to show.
@@ -51,6 +114,7 @@ pub struct Event {
     x: f32
     y: f32
     value: f32
+    bug: u32
 }
 
 pub struct World {
@@ -68,6 +132,12 @@ pub struct World {
     bugs: Vec<Bug>
     strokes: Vec<Stroke>
     events: Vec<Event>
+    /// Strokes and race pairs made so far, which gives each its number.
+    strokes_made: u32
+    pairs_made: u32
+    /// The newest kind that has had its first appearance.
+    unlocked: u32
+    next_boss: u64
 }
 
 pub fn new_world(seed: u64, width: f32, height: f32) -> World {
@@ -85,6 +155,10 @@ pub fn new_world(seed: u64, width: f32, height: f32) -> World {
         bugs: [],
         strokes: [],
         events: [],
+        strokes_made: 0,
+        pairs_made: 0,
+        unlocked: NORMAL,
+        next_boss: BOSS_EVERY,
     }
 }
 
@@ -107,16 +181,38 @@ pub fn multiplier(combo: u32) -> u32 {
     std.num.min(1 + combo / 5, MAX_MULTIPLIER)
 }
 
-// ── Time ────────────────────────────────────────────────────────────────────
+pub fn radius(bug: Bug) -> f32 {
+    if bug.kind == LEAK {
+        BUG_RADIUS * (1.0 + std.num.min(bug.age, LEAK_GROWTH).to_f32() / LEAK_GROWTH.to_f32())
+    } else if bug.kind == HEISENBUG {
+        BUG_RADIUS * 2.2
+    } else {
+        BUG_RADIUS
+    }
+}
 
-/// A new bug just outside a random point of the screen's edge.
-pub fn spawn(mut w: World) {
-    if w.bugs.len() >= MAX_BUGS { return }
+/// How many plain bugs squashing this one is worth.
+pub fn worth(bug: Bug) -> u32 {
+    if bug.kind == LEAK {
+        1 + std.num.min(bug.age / (LEAK_GROWTH / 3), 2).to_u32()
+    } else if bug.kind == NULL_POINTER {
+        2
+    } else if bug.kind == HEISENBUG {
+        30
+    } else {
+        1
+    }
+}
+
+// ── Spawning ────────────────────────────────────────────────────────────────
+
+/// A random point just outside the screen's edge.
+fn edge_point(mut w: World) -> (f32, f32) {
     let margin = BUG_RADIUS
     let wide = w.width + margin * 2.0
     let tall = w.height + margin * 2.0
     let along = w.rng.range_f32(0.0, (wide + tall) * 2.0)
-    let (x, y) = if along < wide {
+    if along < wide {
         (along - margin, 0.0 - margin)
     } else if along < wide * 2.0 {
         (along - wide - margin, w.height + margin)
@@ -125,14 +221,97 @@ pub fn spawn(mut w: World) {
     } else {
         (w.width + margin, along - wide * 2.0 - tall - margin)
     }
+}
+
+/// A bug at `(x, y)` that will walk to the server.
+fn walker(mut w: World, kind: u32, x: f32, y: f32) -> Bug {
     let dx = w.width * 0.5 - x
     let dy = w.height * 0.5 - y
     let dist = std.f32.hypot(dx, dy)
-    let pace = w.rng.range_f32(0.85, 1.15)
+    let drag: f32 = if kind == LEAK { 0.6 } else { 1.0 }
+    let pace = w.rng.range_f32(0.85, 1.15) * drag
     let speed = (dist - SERVER_RADIUS) / travel_ticks(w.ticks).to_f32() * pace
     let phase = w.rng.range_f32(0.0, 6.28)
-    w.bugs.push(Bug { x, y, hx: dx / dist, hy: dy / dist, speed, phase })
+    let timer: u32 = if kind == NULL_POINTER { 30 + w.rng.range_f32(0.0, 40.0).to_u32() } else { 0 }
+    Bug { kind, x, y, hx: dx / dist, hy: dy / dist, speed, phase, timer }
 }
+
+/// Each new kind arrives on time the first time, then mixes in at random.
+fn next_kind(mut w: World) -> u32 {
+    if w.unlocked < LEAK && w.ticks >= LEAK_FROM {
+        w.unlocked = LEAK
+        return LEAK
+    }
+    if w.unlocked < NULL_POINTER && w.ticks >= NULL_FROM {
+        w.unlocked = NULL_POINTER
+        return NULL_POINTER
+    }
+    if w.unlocked < RACE && w.ticks >= RACE_FROM {
+        w.unlocked = RACE
+        return RACE
+    }
+    let roll = w.rng.range_f32(0.0, 1.0)
+    if roll < 0.07 && w.unlocked >= RACE {
+        RACE
+    } else if roll < 0.19 && w.unlocked >= NULL_POINTER {
+        NULL_POINTER
+    } else if roll < 0.27 && w.unlocked >= LEAK {
+        LEAK
+    } else {
+        NORMAL
+    }
+}
+
+/// A new bug, or a linked pair of them, just outside the screen.
+pub fn spawn(mut w: World) {
+    if w.bugs.len() + 2 > MAX_BUGS { return }
+    let kind = next_kind(mut w)
+    let (x, y) = edge_point(mut w)
+    if kind == RACE {
+        spawn_race(mut w, x, y)
+    } else {
+        let bug = walker(mut w, kind, x, y)
+        w.bugs.push(bug)
+    }
+}
+
+/// Two linked bugs side by side along the edge they come from.
+fn spawn_race(mut w: World, x: f32, y: f32) {
+    let top_or_bottom = y < 0.0 || y > w.height
+    let sx: f32 = if top_or_bottom { RACE_SPREAD } else { 0.0 }
+    let sy: f32 = if top_or_bottom { 0.0 } else { RACE_SPREAD }
+    let first = walker(mut w, RACE, x - sx, y - sy)
+    let second = walker(mut w, RACE, x + sx, y + sy)
+    // they keep step with each other
+    second.speed = first.speed
+    second.phase = first.phase
+    w.pairs_made += 1
+    first.pair = w.pairs_made
+    second.pair = w.pairs_made
+    w.bugs.push(first)
+    w.bugs.push(second)
+}
+
+fn spawn_boss(mut w: World) {
+    let (x, y) = edge_point(mut w)
+    let cx = w.width * 0.5
+    let cy = w.height * 0.5
+    let dist = std.f32.hypot(x - cx, y - cy)
+    let orbit = std.f32.min(w.width, w.height) * 0.4
+    let tx = cx + (x - cx) / dist * orbit
+    let ty = cy + (y - cy) / dist * orbit
+    w.bugs.push(Bug { kind: HEISENBUG, x, y, hp: BOSS_HEALTH, timer: BOSS_MOVE, tx, ty, orbit })
+    record(mut w, Event { kind: BOSS_ARRIVES, x: tx, y: ty, value: 0.0, bug: HEISENBUG })
+}
+
+fn boss_alive(w: World) -> bool {
+    for i in 0..w.bugs.len() {
+        if w.bugs[i].kind == HEISENBUG { return true }
+    }
+    false
+}
+
+// ── Time ────────────────────────────────────────────────────────────────────
 
 /// Advances one tick. Nothing moves once the run is over.
 pub fn step(mut w: World) {
@@ -142,10 +321,16 @@ pub fn step(mut w: World) {
         w.combo_left -= 1
         if w.combo_left == 0 { w.combo = 0 }
     }
+    if w.ticks >= w.next_boss && !boss_alive(w) {
+        spawn_boss(mut w)
+        w.next_boss = w.ticks + BOSS_EVERY
+    }
     if w.wait > 0 { w.wait -= 1 }
     if w.wait == 0 {
         spawn(mut w)
-        w.wait = spawn_gap(w.ticks)
+        // a Heisenbug holds the others back
+        let crowd: u64 = if boss_alive(w) { 2 } else { 1 }
+        w.wait = spawn_gap(w.ticks) * crowd
     }
     crawl(mut w)
 }
@@ -157,36 +342,152 @@ fn crawl(mut w: World) {
     let kept: u64 = 0
     for i in 0..w.bugs.len() {
         let bug = w.bugs[i]
+        bug.age += 1
+        if bug.kind == LEAK && (bug.age == LEAK_GROWTH / 3 || bug.age == LEAK_GROWTH * 2 / 3) {
+            bug.hp += 1
+        }
         let dx = cx - bug.x
         let dy = cy - bug.y
         let dist = std.f32.hypot(dx, dy)
-        if dist <= SERVER_RADIUS {
-            bite(mut w, bug.x, bug.y)
+        let reach: f32 = if bug.kind == HEISENBUG { SERVER_RADIUS } else { SERVER_RADIUS + radius(bug) - BUG_RADIUS }
+        if dist <= reach {
+            bite(mut w, bug)
         } else {
-            let sway = std.f32.sin(bug.phase) * 0.7
-            let ux = dx / dist
-            let uy = dy / dist
-            let vx = ux - uy * sway
-            let vy = uy + ux * sway
-            let length = std.f32.hypot(vx, vy)
-            bug.hx = vx / length
-            bug.hy = vy / length
-            bug.x += vx * bug.speed
-            bug.y += vy * bug.speed
-            bug.phase += 0.12
+            if bug.kind == HEISENBUG {
+                prowl(mut w, mut bug)
+            } else {
+                walk(mut bug, dx / dist, dy / dist)
+                if bug.kind == NULL_POINTER { blink(mut w, mut bug) }
+            }
             w.bugs[kept] = bug
             kept += 1
         }
     }
     w.bugs.truncate(kept)
+    orphan(mut w)
 }
 
-fn bite(mut w: World, x: f32, y: f32) {
+/// A step toward the server along `(ux, uy)`, weaving from side to side.
+fn walk(mut bug: Bug, ux: f32, uy: f32) {
+    let sway = std.f32.sin(bug.phase) * 0.7
+    let vx = ux - uy * sway
+    let vy = uy + ux * sway
+    let length = std.f32.hypot(vx, vy)
+    bug.hx = vx / length
+    bug.hy = vy / length
+    bug.x += vx * bug.speed
+    bug.y += vy * bug.speed
+    bug.phase += 0.12
+}
+
+fn on_screen(w: World, x: f32, y: f32) -> bool {
+    x >= 0.0 && x <= w.width && y >= 0.0 && y <= w.height
+}
+
+/// `(x, y)` turned by `angle` around the server.
+fn turned(w: World, x: f32, y: f32, angle: f32) -> (f32, f32) {
+    let cx = w.width * 0.5
+    let cy = w.height * 0.5
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    (cx + (x - cx) * c - (y - cy) * s, cy + (x - cx) * s + (y - cy) * c)
+}
+
+/// Whether a null pointer is in a place to blink from.
+fn can_blink(w: World, bug: Bug) -> bool {
+    on_screen(w, bug.x, bug.y) && std.f32.hypot(bug.x - w.width * 0.5, bug.y - w.height * 0.5) >= BLINK_GUARD
+}
+
+/// A null pointer waits, flickers, and jumps to another spot as far from the
+/// server as the one it left.
+fn blink(mut w: World, mut bug: Bug) {
+    if !can_blink(w, bug) { return }
+    if bug.timer > 0 {
+        bug.timer -= 1
+        return
+    }
+    bug.timer = 70 + w.rng.range_f32(0.0, 40.0).to_u32()
+    let side: f32 = if w.rng.range_f32(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 }
+    let swing = w.rng.range_f32(0.7, 1.5) * side
+    let (x, y) = turned(w, bug.x, bug.y, swing)
+    let (x, y) = if on_screen(w, x, y) { (x, y) } else { turned(w, bug.x, bug.y, 0.0 - swing) }
+    if on_screen(w, x, y) {
+        record(mut w, Event { kind: BLINK, x: bug.x, y: bug.y, value: 0.0, bug: NULL_POINTER })
+        bug.x = x
+        bug.y = y
+    }
+}
+
+/// The Heisenbug dashes, stands, and dashes again from another side, closing in.
+fn prowl(mut w: World, mut bug: Bug) {
+    if bug.timer > 0 {
+        if !bug.still {
+            // arrive just as the dash ends
+            let share = 1.0 / bug.timer.to_f32()
+            let dx = (bug.tx - bug.x) * share
+            let dy = (bug.ty - bug.y) * share
+            let length = std.f32.hypot(dx, dy)
+            if length > 0.0 {
+                bug.hx = dx / length
+                bug.hy = dy / length
+            }
+            bug.x += dx
+            bug.y += dy
+            bug.phase += 0.3
+        }
+        bug.timer -= 1
+        return
+    }
+    if !bug.still {
+        bug.still = true
+        bug.timer = BOSS_STILL
+        return
+    }
+    bug.still = false
+    bug.timer = BOSS_MOVE
+    bug.orbit -= BOSS_STEP
+    let cx = w.width * 0.5
+    let cy = w.height * 0.5
+    if bug.orbit < SERVER_RADIUS + BOSS_STEP {
+        bug.tx = cx
+        bug.ty = cy
+    } else {
+        let away = std.f32.hypot(bug.x - cx, bug.y - cy)
+        let side: f32 = if w.rng.range_f32(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 }
+        let swing = w.rng.range_f32(1.0, 1.7) * side
+        let (x, y) = turned(w, cx + (bug.x - cx) / away * bug.orbit, cy + (bug.y - cy) / away * bug.orbit, swing)
+        bug.tx = x
+        bug.ty = y
+    }
+}
+
+fn has_partner(w: World, at: u64) -> bool {
+    let pair = w.bugs[at].pair
+    for i in 0..w.bugs.len() {
+        if i != at && w.bugs[i].pair == pair { return true }
+    }
+    false
+}
+
+/// A race half whose partner is gone is just a bug.
+fn orphan(mut w: World) {
+    for i in 0..w.bugs.len() {
+        let bug = w.bugs[i]
+        if bug.kind == RACE && !has_partner(w, i) {
+            bug.kind = NORMAL
+            bug.pair = 0
+            w.bugs[i] = bug
+        }
+    }
+}
+
+fn bite(mut w: World, bug: Bug) {
     if w.health == 0 { return }
-    w.health -= 1
+    let damage: u32 = if bug.kind == HEISENBUG { BOSS_BITE } else { 1 }
+    w.health = if w.health > damage { w.health - damage } else { 0 }
     w.combo = 0
     w.combo_left = 0
-    record(mut w, Event { kind: BITE, x, y, value: 0.0 })
+    record(mut w, Event { kind: BITE, x: bug.x, y: bug.y, value: damage.to_f32(), bug: bug.kind })
 }
 
 fn record(mut w: World, event: Event) {
@@ -195,12 +496,14 @@ fn record(mut w: World, event: Event) {
 
 // ── Input ───────────────────────────────────────────────────────────────────
 
-/// A finger touches down, which squashes whatever is under it.
+/// A finger touches down, which hits whatever is under it.
 pub fn press(mut w: World, id: u32, x: f32, y: f32) {
     forget(mut w, id)
     if is_over(w) || w.strokes.len() >= MAX_STROKES { return }
-    let hits = cut(mut w, x, y, x, y)
-    w.strokes.push(Stroke { id, x, y, blade: BLADE, hits })
+    w.strokes_made += 1
+    let serial = w.strokes_made
+    let hits = cut(mut w, serial, x, y, x, y)
+    w.strokes.push(Stroke { id, x, y, blade: BLADE, hits, serial })
 }
 
 /// A held finger moves, slashing along the way while its blade lasts.
@@ -215,7 +518,7 @@ pub fn drag(mut w: World, id: u32, x: f32, y: f32) -> u32 {
                 let share: f32 = if length > stroke.blade { stroke.blade / length } else { 1.0 }
                 let ex = stroke.x + (x - stroke.x) * share
                 let ey = stroke.y + (y - stroke.y) * share
-                stroke.hits += cut(mut w, stroke.x, stroke.y, ex, ey)
+                stroke.hits += cut(mut w, stroke.serial, stroke.x, stroke.y, ex, ey)
                 stroke.blade = if length < stroke.blade { stroke.blade - length } else { 0.0 }
             }
             stroke.x = x
@@ -227,14 +530,23 @@ pub fn drag(mut w: World, id: u32, x: f32, y: f32) -> u32 {
     0
 }
 
-/// A finger lifts. A stroke that hit nothing breaks the combo, so wild tapping
-/// does not pay.
+/// A finger lifts. A stroke that touched nothing breaks the combo, so wild
+/// tapping does not pay.
 pub fn release(mut w: World, id: u32) {
     for i in 0..w.strokes.len() {
         let stroke = w.strokes[i]
-        if stroke.id == id && stroke.hits == 0 && !is_over(w) {
-            w.combo = 0
-            w.combo_left = 0
+        if stroke.id == id && !is_over(w) {
+            if stroke.hits == 0 {
+                w.combo = 0
+                w.combo_left = 0
+            }
+            // half a race condition, touched on its own: say what it needs
+            for j in 0..w.bugs.len() {
+                let bug = w.bugs[j]
+                if bug.kind == RACE && bug.struck == stroke.serial {
+                    record(mut w, Event { kind: NEEDS_BOTH, x: bug.x, y: bug.y, value: 0.0, bug: RACE })
+                }
+            }
         }
     }
     forget(mut w, id)
@@ -252,23 +564,81 @@ fn forget(mut w: World, id: u32) {
     w.strokes.truncate(kept)
 }
 
-/// Squashes every bug within reach of the segment and returns how many.
-pub fn cut(mut w: World, ax: f32, ay: f32, bx: f32, by: f32) -> u32 {
-    let reach = BUG_RADIUS + TOUCH_SLOP
+/// Hits every bug within reach of the segment, once per stroke, and returns how
+/// many it touched.
+fn cut(mut w: World, serial: u32, ax: f32, ay: f32, bx: f32, by: f32) -> u32 {
     let kept: u64 = 0
-    let hits: u32 = 0
+    let touched: u32 = 0
     for i in 0..w.bugs.len() {
         let bug = w.bugs[i]
-        if segment_distance(bug.x, bug.y, ax, ay, bx, by) <= reach {
-            squash(mut w, bug.x, bug.y)
-            hits += 1
+        let dead = false
+        if bug.struck != serial && segment_distance(bug.x, bug.y, ax, ay, bx, by) <= radius(bug) + TOUCH_SLOP {
+            bug.struck = serial
+            touched += 1
+            dead = strike(mut w, mut bug)
+        }
+        if !dead {
+            w.bugs[kept] = bug
+            kept += 1
+        }
+    }
+    w.bugs.truncate(kept)
+    resolve_races(mut w, serial)
+    touched
+}
+
+/// What one touch does to a bug. Returns whether it died.
+fn strike(mut w: World, mut bug: Bug) -> bool {
+    // a race condition waits for its other half
+    if bug.kind == RACE { return false }
+    if bug.kind == HEISENBUG && !bug.still {
+        record(mut w, Event { kind: DODGE, x: bug.x, y: bug.y, value: 0.0, bug: HEISENBUG })
+        // sidesteps, then carries on
+        bug.x -= bug.hy * 80.0
+        bug.y += bug.hx * 80.0
+        return false
+    }
+    bug.hp -= 1
+    if bug.hp > 0 {
+        record(mut w, Event { kind: HURT, x: bug.x, y: bug.y, value: bug.hp.to_f32(), bug: bug.kind })
+        return false
+    }
+    squash(mut w, bug)
+    true
+}
+
+/// Whether the stroke numbered `serial` has touched the other half of `pair`.
+fn both_struck(w: World, pair: u32, serial: u32) -> bool {
+    let halves: u32 = 0
+    for i in 0..w.bugs.len() {
+        if w.bugs[i].pair == pair && w.bugs[i].struck == serial { halves += 1 }
+    }
+    halves == 2
+}
+
+/// The halves of a race condition die together, when one swipe has crossed both.
+fn resolve_races(mut w: World, serial: u32) {
+    let caught: u32 = 0
+    for i in 0..w.bugs.len() {
+        let bug = w.bugs[i]
+        if bug.kind == RACE && bug.struck == serial && both_struck(w, bug.pair, serial) {
+            caught = bug.pair
+        }
+    }
+    if caught == 0 { return }
+    let kept: u64 = 0
+    for i in 0..w.bugs.len() {
+        let bug = w.bugs[i]
+        if bug.pair == caught {
+            squash(mut w, bug)
         } else {
             w.bugs[kept] = bug
             kept += 1
         }
     }
     w.bugs.truncate(kept)
-    hits
+    // one segment can cross two pairs
+    resolve_races(mut w, serial)
 }
 
 /// Distance from the point `p` to the segment from `a` to `b`.
@@ -281,13 +651,14 @@ pub fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) ->
     std.f32.hypot(px - (ax + dx * clamped), py - (ay + dy * clamped))
 }
 
-fn squash(mut w: World, x: f32, y: f32) {
+fn squash(mut w: World, bug: Bug) {
     w.combo += 1
     w.combo_left = COMBO_TICKS
     w.squashed += 1
-    let points = 10 * multiplier(w.combo)
+    let points = 10 * worth(bug) * multiplier(w.combo)
     w.score += points.to_u64()
-    record(mut w, Event { kind: SQUASH, x, y, value: points.to_f32() })
+    let kind: f32 = if bug.kind == HEISENBUG { BOSS_DOWN } else { SQUASH }
+    record(mut w, Event { kind, x: bug.x, y: bug.y, value: points.to_f32(), bug: bug.kind })
 }
 
 // ── Screen and output ───────────────────────────────────────────────────────
@@ -300,11 +671,35 @@ pub fn resize(mut w: World, width: f32, height: f32) {
         let bug = w.bugs[i]
         bug.x += shift_x
         bug.y += shift_y
+        bug.tx += shift_x
+        bug.ty += shift_y
         w.bugs[i] = bug
     }
     w.strokes.clear()
     w.width = width
     w.height = height
+}
+
+/// What the page should show of a bug's state. Null pointer: 0 to 1 as a blink
+/// nears. Race: 1 while a held swipe has it. Heisenbug: 1 while it stands.
+fn mood(w: World, bug: Bug) -> f32 {
+    if bug.kind == NULL_POINTER {
+        if bug.timer < BLINK_WARNING && can_blink(w, bug) {
+            1.0 - bug.timer.to_f32() / BLINK_WARNING.to_f32()
+        } else {
+            0.0
+        }
+    } else if bug.kind == RACE {
+        let held: f32 = 0.0
+        for i in 0..w.strokes.len() {
+            if w.strokes[i].serial == bug.struck { held = 1.0 }
+        }
+        held
+    } else if bug.kind == HEISENBUG && bug.still {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 /// Writes the header, the bugs and the waiting events into `out`, and returns the
@@ -331,6 +726,11 @@ pub fn write(mut w: World, mut out: [f32]) -> u64 {
         out[at + 2] = bug.hx
         out[at + 3] = bug.hy
         out[at + 4] = bug.phase
+        out[at + 5] = bug.kind.to_f32()
+        out[at + 6] = radius(bug)
+        out[at + 7] = bug.hp.to_f32()
+        out[at + 8] = mood(w, bug)
+        out[at + 9] = bug.pair.to_f32()
     }
     for i in 0..events {
         let event = w.events[i]
@@ -339,6 +739,7 @@ pub fn write(mut w: World, mut out: [f32]) -> u64 {
         out[at + 1] = event.x
         out[at + 2] = event.y
         out[at + 3] = event.value
+        out[at + 4] = event.bug.to_f32()
     }
     w.events.clear()
     first_event + events * EVENT_STRIDE

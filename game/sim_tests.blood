@@ -13,8 +13,18 @@ priv fn run(mut w: World, ticks: u64) {
     for _ in 0..ticks { step(mut w) }
 }
 
-/// Plays until the server dies or `limit` ticks pass. Every `every` ticks it taps
-/// the on-screen bug nearest the server, never missing.
+/// Where the other half of a race condition is.
+priv fn partner(w: World, bug: Bug) -> (f32, f32) {
+    for i in 0..w.bugs.len() {
+        let other = w.bugs[i]
+        if other.pair == bug.pair && (other.x != bug.x || other.y != bug.y) { return (other.x, other.y) }
+    }
+    (bug.x, bug.y)
+}
+
+/// Plays until the server dies or `limit` ticks pass. Every `every` ticks it goes
+/// for the on-screen bug nearest the server, never missing: it taps it, or swipes
+/// both halves of a race condition, and leaves a dashing Heisenbug alone.
 priv fn play(mut w: World, every: u64, limit: u64) {
     for tick in 0..limit {
         if is_over(w) { return }
@@ -24,9 +34,9 @@ priv fn play(mut w: World, every: u64, limit: u64) {
             let at: u64 = MAX_BUGS
             for i in 0..w.bugs.len() {
                 let bug = w.bugs[i]
-                let on_screen = bug.x >= 0.0 && bug.x <= w.width && bug.y >= 0.0 && bug.y <= w.height
+                let dodging = bug.kind == HEISENBUG && !bug.still
                 let dist = std.f32.hypot(bug.x - w.width * 0.5, bug.y - w.height * 0.5)
-                if on_screen && dist < best {
+                if on_screen(w, bug.x, bug.y) && !dodging && dist < best {
                     best = dist
                     at = i
                 }
@@ -34,6 +44,10 @@ priv fn play(mut w: World, every: u64, limit: u64) {
             if at < w.bugs.len() {
                 let bug = w.bugs[at]
                 press(mut w, 1, bug.x, bug.y)
+                if bug.kind == RACE {
+                    let (x, y) = partner(w, bug)
+                    let _ = drag(mut w, 1, x, y)
+                }
                 release(mut w, 1)
             }
         }
@@ -189,4 +203,151 @@ test "write reports the run and hands over events once" {
     assert out[7] == 1.0
     assert out[8] == 1.0
     assert write(mut w, mut out) == HEADER + BUG_STRIDE
+}
+
+/// The first bug of `kind` in the world, or one far away if there is none.
+priv fn find(w: World, kind: u32) -> Bug {
+    for i in 0..w.bugs.len() {
+        if w.bugs[i].kind == kind { return w.bugs[i] }
+    }
+    Bug { x: -9999.0, y: -9999.0 }
+}
+
+priv fn tap(mut w: World, x: f32, y: f32) {
+    press(mut w, 1, x, y)
+    release(mut w, 1)
+}
+
+/// Runs until a bug of `kind` exists, keeping the server safe.
+priv fn wait_for(mut w: World, kind: u32) -> u64 {
+    for _ in 0..20000u64 {
+        if find(w, kind).x > -9999.0 { return w.ticks }
+        step(mut w)
+        w.health = MAX_HEALTH
+    }
+    0
+}
+
+test "new kinds arrive one at a time, on schedule" {
+    let w = portrait(2)
+    let leak = wait_for(mut w, LEAK)
+    assert leak >= LEAK_FROM && leak < NULL_FROM
+    let null = wait_for(mut w, NULL_POINTER)
+    assert null >= NULL_FROM && null < RACE_FROM
+    let race = wait_for(mut w, RACE)
+    assert race >= RACE_FROM && race < BOSS_EVERY
+    assert wait_for(mut w, HEISENBUG) == BOSS_EVERY
+}
+
+test "a memory leak grows and takes more hits the longer it lives" {
+    let w = landscape(1)
+    w.bugs.push(Bug { kind: LEAK, x: 200.0, y: 200.0 })
+    assert radius(w.bugs[0]) == BUG_RADIUS
+    assert worth(w.bugs[0]) == 1
+    for _ in 0..LEAK_GROWTH { crawl(mut w) }
+    assert radius(w.bugs[0]) == BUG_RADIUS * 2.0
+    assert w.bugs[0].hp == 3
+    tap(mut w, 200.0, 200.0)
+    tap(mut w, 200.0, 200.0)
+    assert w.bugs.len() == 1 && w.squashed == 0
+    tap(mut w, 200.0, 200.0)
+    assert w.bugs.len() == 0
+    assert w.score == 30
+}
+
+test "one swipe hurts a bug only once, however it wiggles" {
+    let w = landscape(1)
+    w.bugs.push(Bug { kind: LEAK, x: 400.0, y: 200.0, hp: 3 })
+    press(mut w, 1, 200.0, 200.0)
+    let _ = drag(mut w, 1, 400.0, 200.0)
+    let _ = drag(mut w, 1, 420.0, 200.0)
+    let _ = drag(mut w, 1, 380.0, 200.0)
+    assert w.bugs[0].hp == 2
+}
+
+test "a null pointer blinks away, no nearer to the server" {
+    let w = landscape(3)
+    w.bugs.push(Bug { kind: NULL_POINTER, x: 300.0, y: 300.0, timer: 3 })
+    let cx = w.width * 0.5
+    let cy = w.height * 0.5
+    let before = std.f32.hypot(300.0 - cx, 300.0 - cy)
+    for _ in 0..3u64 { crawl(mut w) }
+    assert w.bugs[0].x == 300.0
+    crawl(mut w)
+    let bug = w.bugs[0]
+    assert std.f32.hypot(bug.x - 300.0, bug.y - 300.0) > 100.0
+    let after = std.f32.hypot(bug.x - cx, bug.y - cy)
+    assert after > before - 1.0 && after < before + 1.0
+}
+
+test "a race condition dies only when one swipe crosses both halves" {
+    let w = landscape(1)
+    w.bugs.push(Bug { kind: RACE, x: 300.0, y: 200.0, pair: 1 })
+    w.bugs.push(Bug { kind: RACE, x: 600.0, y: 200.0, pair: 1 })
+    tap(mut w, 300.0, 200.0)
+    tap(mut w, 600.0, 200.0)
+    assert w.bugs.len() == 2 && w.squashed == 0
+    press(mut w, 1, 200.0, 200.0)
+    let _ = drag(mut w, 1, 450.0, 200.0)
+    assert w.bugs.len() == 2
+    let _ = drag(mut w, 1, 700.0, 200.0)
+    release(mut w, 1)
+    assert w.bugs.len() == 0 && w.squashed == 2
+}
+
+test "touching one half of a race condition says it needs both" {
+    let w = landscape(1)
+    w.bugs.push(Bug { kind: RACE, x: 300.0, y: 200.0, pair: 1 })
+    w.bugs.push(Bug { kind: RACE, x: 900.0, y: 200.0, pair: 1 })
+    w.combo = 3
+    tap(mut w, 300.0, 200.0)
+    assert w.combo == 3
+    assert w.events.len() == 1 && w.events[0].kind == NEEDS_BOTH
+}
+
+test "a race half left alone becomes a plain bug" {
+    let w = landscape(1)
+    w.bugs.push(Bug { kind: RACE, x: w.width * 0.5, y: w.height * 0.5, pair: 1 })
+    w.bugs.push(Bug { kind: RACE, x: 300.0, y: 200.0, pair: 1 })
+    crawl(mut w)
+    assert w.health == MAX_HEALTH - 1
+    assert w.bugs.len() == 1 && w.bugs[0].kind == NORMAL
+    tap(mut w, w.bugs[0].x, w.bugs[0].y)
+    assert w.bugs.len() == 0
+}
+
+test "a heisenbug dodges while it dashes and takes hits when it stands" {
+    let w = portrait(1)
+    spawn_boss(mut w)
+    for _ in 0..BOSS_MOVE / 2 { crawl(mut w) }
+    let dashing = w.bugs[0]
+    assert !dashing.still
+    tap(mut w, dashing.x, dashing.y)
+    assert w.bugs[0].hp == BOSS_HEALTH
+    for _ in 0..BOSS_MOVE { crawl(mut w) }
+    assert w.bugs[0].still
+    for _ in 1..BOSS_HEALTH { tap(mut w, w.bugs[0].x, w.bugs[0].y) }
+    assert w.bugs.len() == 1 && w.bugs[0].hp == 1
+    tap(mut w, w.bugs[0].x, w.bugs[0].y)
+    assert w.bugs.len() == 0
+    assert w.score == 300
+}
+
+test "a heisenbug left alone arrives after a few stops and bites hard" {
+    let w = portrait(2)
+    spawn_boss(mut w)
+    let stops: u32 = 0
+    let ticks: u64 = 0
+    let standing = false
+    while w.bugs.len() == 1 && ticks < 3000 {
+        crawl(mut w)
+        ticks += 1
+        if w.bugs.len() == 1 {
+            if w.bugs[0].still && !standing { stops += 1 }
+            standing = w.bugs[0].still
+        }
+    }
+    assert stops >= 3
+    assert ticks > 480 && ticks < 900
+    assert w.health == MAX_HEALTH - BOSS_BITE
 }

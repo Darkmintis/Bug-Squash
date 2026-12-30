@@ -7,7 +7,12 @@ pub const SOUND_BITE: u32 = 1
 pub const SOUND_COMBO: u32 = 2
 pub const SOUND_START: u32 = 3
 pub const SOUND_OVER: u32 = 4
-pub const SOUNDS: u32 = 5
+/// A bug that was hit and lived, or could not be hit.
+pub const SOUND_HIT: u32 = 5
+pub const SOUND_BLINK: u32 = 6
+pub const SOUND_BOSS: u32 = 7
+pub const SOUND_WIN: u32 = 8
+pub const SOUNDS: u32 = 9
 
 const TAU: f32 = 6.2831855
 
@@ -23,6 +28,14 @@ pub fn sound_millis(kind: u32) -> u64 {
         300
     } else if kind == SOUND_OVER {
         1100
+    } else if kind == SOUND_HIT {
+        90
+    } else if kind == SOUND_BLINK {
+        140
+    } else if kind == SOUND_BOSS {
+        900
+    } else if kind == SOUND_WIN {
+        700
     } else {
         0
     }
@@ -54,6 +67,21 @@ pub fn synth(kind: u32, rate: u32, mut out: [f32]) -> u64 {
             // each of the three notes swells and dies away
             let into: f32 = if done < 0.25 { done * 4.0 } else if done < 0.5 { (done - 0.25) * 4.0 } else { (done - 0.5) * 2.0 }
             (tone * 0.5 + std.f32.sin(phase * 2.0) * 0.15) * (1.0 - into)
+        } else if kind == SOUND_HIT {
+            // a dry clink
+            tone * fade * fade * fade * 0.5 + soft * fade * fade * fade * fade * fade * fade * 0.5
+        } else if kind == SOUND_BLINK {
+            let zap: f32 = if tone > 0.0 { 0.3 } else { -0.3 }
+            zap * fade
+        } else if kind == SOUND_BOSS {
+            // a siren, dying away over its last fifth
+            let swell: f32 = if done > 0.8 { fade * 5.0 } else { 1.0 }
+            let edge: f32 = if tone > 0.0 { 0.12 } else { -0.12 }
+            (tone * 0.4 + edge) * swell
+        } else if kind == SOUND_WIN {
+            // four notes up, the last one held
+            let swell: f32 = if done > 0.6 { fade * 2.5 } else { 1.0 }
+            (tone * 0.35 + std.f32.sin(phase * 2.0) * 0.12) * swell
         } else {
             tone * fade * 0.4
         }
@@ -74,6 +102,14 @@ fn pitch(kind: u32, done: f32) -> f32 {
         if done < 0.4 { 880.0 } else { 1320.0 }
     } else if kind == SOUND_START {
         330.0 + 660.0 * done
+    } else if kind == SOUND_HIT {
+        1500.0 - 500.0 * done
+    } else if kind == SOUND_BLINK {
+        1400.0 - 1100.0 * done
+    } else if kind == SOUND_BOSS {
+        if done < 0.17 { 520.0 } else if done < 0.34 { 390.0 } else if done < 0.5 { 520.0 } else if done < 0.67 { 390.0 } else { 520.0 }
+    } else if kind == SOUND_WIN {
+        if done < 0.15 { 523.0 } else if done < 0.3 { 659.0 } else if done < 0.45 { 784.0 } else { 1047.0 }
     } else {
         if done < 0.25 { 440.0 } else if done < 0.5 { 370.0 } else { 220.0 }
     }
