@@ -370,7 +370,7 @@ function drawLinks(view, count, now) {
 /** The Heisenbug's health, and the call to hit it while it stands. */
 function drawBoss(x, y, radius, hp, still, now) {
   const width = radius * 2.4;
-  const top = y - radius * 2;
+  const top = y + radius * 1.8; // under the boss, clear of the banner
   ctx.fillStyle = "#1d2a38";
   ctx.fillRect(x - width / 2, top, width, 12);
   ctx.fillStyle = "#ffd166";
@@ -380,7 +380,7 @@ function drawBoss(x, y, radius, hp, still, now) {
   ctx.globalAlpha = 1 - beat * 0.6;
   ring(x, y, radius * (1.35 + beat * 0.35), "#ffd166", 7);
   ctx.globalAlpha = 1;
-  label("HIT IT!", x, y + radius * 2.2, 40, "#ffd166");
+  label("HIT IT!", x, y + radius * 2.5, 40, "#ffd166");
 }
 
 function drawBugs(view, count, now) {

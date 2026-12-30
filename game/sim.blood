@@ -45,10 +45,10 @@ pub const BOSS_STILL: u32 = 66
 pub const BOSS_BITE: u32 = 3
 /// How much nearer the server each of its stops is.
 const BOSS_STEP: f32 = 70.0
-/// Room a Heisenbug leaves at the top and bottom when it stops: the score bar is
-/// drawn over the top, and its health and "hit it" label stick out around it.
-pub const BOSS_ROOF: f32 = 260.0
-pub const BOSS_FLOOR: f32 = 190.0
+/// Room a Heisenbug leaves at the top and bottom when it stops: the score bar and
+/// banner are drawn over the top, and its health and "hit it" label hang below it.
+pub const BOSS_ROOF: f32 = 300.0
+pub const BOSS_FLOOR: f32 = 200.0
 /// Half the gap between the two halves of a race condition.
 const RACE_SPREAD: f32 = 110.0
 /// A null pointer stops blinking this close to the server.
